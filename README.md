@@ -285,6 +285,12 @@ mode doubles the rates and `inference_geo: "us"` multiplies them by 1.1. A respo
 usage is priced at 0. CLI-reported cost, list equivalent, billed money and quota deduction are
 separate fields; the last two stay `null`.
 
+When a price book leaves events unpriced, `coverage.unpriced_models` names each provider and model
+with unpriced events, its known token subtotals and the reason; the Markdown report lists the same
+models beside its unpriced-events count. A report made without a price book looked nothing up, so it
+names no models; `summary.unpriced_events` still counts them. A model missing from the price book is
+the usual cause after a new release.
+
 Input totals include fresh, cache-read and cache-write tokens; output totals include reasoning
 when the source reports it. A missing fresh-input or output counter stays unknown rather than zero,
 with one exception: a stream's final `modelUsage` reads absent input, cache-read and cache-write

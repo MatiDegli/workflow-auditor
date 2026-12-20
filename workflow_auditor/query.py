@@ -11,7 +11,7 @@ import re
 
 from .labels import UNLABELED, Labels
 from .acknowledgments import Acknowledgments, FIELDS, match_acknowledgments
-from .model import INFORMATIONAL, MISMATCH, Event, TOKEN_FIELDS, merge_intervals, money
+from .model import INFORMATIONAL, MISMATCH, Event, PRICED_FIELDS, TOKEN_FIELDS, merge_intervals, money
 from .store import Store
 
 
@@ -201,6 +201,31 @@ def value(event: Event, book: dict) -> tuple[str, Decimal, Decimal] | None:
     return spec["unit"], min(costs), max(costs)
 
 
+# Why value gives no quote, in the order unpriced_reason checks them.
+UNPRICED_REASONS = ("model_not_in_price_book", "missing_counter", "speed_geo_mismatch", "no_matching_tier")
+
+
+def unpriced_reason(event: Event, book: dict) -> str | None:
+    """Why value gives no quote: its checks, in its order. None exactly when value quotes."""
+    spec = book.get("models", {}).get(event.model)
+    if spec is None:
+        return "model_not_in_price_book"
+    if event.tokens.fresh is None or event.tokens.output_total is None:
+        return "missing_counter"
+    if MISMATCH in (event.speed, event.geo):
+        return "speed_geo_mismatch"
+    tiers = spec["tiers"]
+    if event.time_kind != "aggregate":
+        tiers = [p for p in tiers if p.get("min_context", 0) <= event.tokens.input_total <= p.get("max_context", float("inf"))]
+    return None if tiers else "no_matching_tier"
+
+
+def known_zero_usage(event: Event) -> bool:
+    """Known zero usage costs 0 whatever the model: reasoning and TTL splits are bounded by these
+    counters. Any unknown counter keeps the event unpriced."""
+    return all(getattr(event.tokens, f) == 0 for f in PRICED_FIELDS)
+
+
 def metrics(events: list[Event], selection: Selection, book: dict, trustworthy: bool,
             crossers=(), boundary: bool = False) -> dict:
     consumption_complete = trustworthy and not boundary
@@ -215,10 +240,8 @@ def metrics(events: list[Event], selection: Selection, book: dict, trustworthy: 
     prices: dict[str, list[Decimal]] = defaultdict(lambda: [Decimal(0), Decimal(0), Decimal(0)])
     zero, unpriced = 0, 0
     for e in events:
-        # Known zero usage costs 0 whatever the model; reasoning and TTL splits are
-        # bounded by these counters. Such events are counted once, in zero_usage_events, and in no
-        # unit's priced_events. Any unknown counter keeps the event unpriced.
-        if all(getattr(e.tokens, f) == 0 for f in ("input_total", "cache_read", "cache_write", "output_total")):
+        # Such an event is counted once, in zero_usage_events, and in no unit's priced_events.
+        if known_zero_usage(e):
             zero += 1
             continue
         quote = value(e, book)
@@ -247,6 +270,27 @@ def metrics(events: list[Event], selection: Selection, book: dict, trustworthy: 
                                           "complete_for_selection": bool(events) and len(cli) == len(events) and consumption_complete},
             "billed_cash": None, "subscription_quota_deduction": None,
             "accepted_outcomes": None, "cost_per_accepted_outcome": None}
+
+
+def unpriced_models(events: list[Event], book: dict) -> list[dict]:
+    # The events behind metrics' unpriced_events, per provider and model, the most frequent first.
+    # Known zero usage costs 0 and is skipped by the same helper, so the counts still sum to it.
+    listed: dict[tuple[str, str], dict] = {}
+    for e in events:
+        if known_zero_usage(e):
+            continue
+        reason = unpriced_reason(e, book)
+        if reason is None:
+            continue
+        entry = listed.setdefault((e.provider, e.model), {"provider": e.provider, "model": e.model, "unpriced_events": 0,
+                                                          "known_input_tokens": 0, "known_output_tokens": 0, "reasons": {}})
+        entry["unpriced_events"] += 1
+        entry["known_input_tokens"] += e.tokens.input_total or 0
+        entry["known_output_tokens"] += e.tokens.output_total or 0
+        entry["reasons"][reason] = entry["reasons"].get(reason, 0) + 1
+    for entry in listed.values():
+        entry["reasons"] = {r: entry["reasons"][r] for r in UNPRICED_REASONS if r in entry["reasons"]}
+    return sorted(listed.values(), key=lambda entry: (-entry["unpriced_events"], entry["provider"], entry["model"]))
 
 
 def report(store: Store, selection: Selection, price_book: dict | None = None,
@@ -363,6 +407,8 @@ def _view(loaded: _Loaded, selection: Selection, book: dict, selected: list[Even
               for key, rows in sorted(grouped.items(), key=lambda pair: str(pair[0]))]
     roots = [s for s in loaded.config.get("sources", [])]
     summary = metrics(selected, selection, book, trust, crossers=crossers, boundary=boundary)
+    # A price book with no model looked nothing up, so no model is named; unpriced_events still counts.
+    unpriced = unpriced_models(selected, book) if book.get("models") else []
     metric_limits = boundary or summary["activity"]["agent_hours"] is None or bool(summary["unpriced_events"])
     acknowledgment_entry = None
     if acknowledgments is not None and acknowledgments.entries:
@@ -385,6 +431,7 @@ def _view(loaded: _Loaded, selection: Selection, book: dict, selected: list[Even
                          "source_files": len(loaded.sources), "unavailable_primary_sources": len(loaded.bad_sources),
                          "corroborating_sources_excluded_from_sums": sum(not s.get("primary", True) for s in loaded.sources),
                          "omitted": omitted,
+                         **({"unpriced_models": unpriced} if unpriced else {}),
                          **({"retained_history_excluded": loaded.excluded_history} if loaded.excluded_history else {}),
                          **({"rotated_sources": loaded.rotated} if loaded.rotated else {}),
                          **({"inactive_registrations": loaded.inactive_history} if loaded.inactive_history else {}),

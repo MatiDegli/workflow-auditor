@@ -14,8 +14,11 @@ from .acknowledgments import parse_acknowledgments
 from .labels import read_labels
 from .model import timestamp
 from .present import text_report
-from .query import Selection, compare_periods, report, series
+from .query import UNPRICED_REASONS, Selection, compare_periods, report, series
 from .store import Store
+
+UNPRICED_WORDS = {"model_not_in_price_book": "not in the price book", "missing_counter": "missing counter",
+                  "speed_geo_mismatch": "speed or geo mismatch", "no_matching_tier": "no matching tier"}
 
 
 def load(path: Path) -> dict:
@@ -85,6 +88,18 @@ def markdown(result: dict) -> str:
             lines.append(f"- Inactive registrations: {len(inactive)}; {sum(s['captured_files'] for s in inactive)} captured files; {sum(s['observations'] for s in inactive)} stored observations excluded from active totals.")
         return lines
 
+    def unpriced_models(coverage):
+        entries = coverage.get("unpriced_models", [])
+        if not entries:
+            return []
+        names = []
+        for entry in entries:
+            reason = max(UNPRICED_REASONS, key=lambda r: entry["reasons"].get(r, 0))  # A tie keeps the listed order.
+            names.append(f"{entry['model']} ({entry['provider']}, {entry['unpriced_events']} "
+                         f"{'event' if entry['unpriced_events'] == 1 else 'events'}, {UNPRICED_WORDS[reason]})")
+        # Model and provider names come from the logs: a pipe or a line break in one must not break out of the bullet.
+        return ["- Models with unpriced events: " + "; ".join(names).replace("|", "\\|").replace("\r", "&#13;").replace("\n", "&#10;") + "."]
+
     if result.get("schema") == "workflow_auditor.compare.v1":
         return "# Period comparison\n\n## Before\n\n" + markdown(result["before"]) + "\n## After\n\n" + markdown(result["after"]) + "\n" + result["interpretation"] + "\n"
     if result.get("schema") == "workflow_auditor.series.v1":
@@ -142,6 +157,7 @@ def markdown(result: dict) -> str:
     if not summary["list_estimates"]:
         lines.append(f"- {costs(summary)}.")
     lines += [f"- Unpriced events: {summary['unpriced_events']}; zero-usage events priced at 0: {summary['zero_usage_events']}.",
+              *unpriced_models(result["coverage"]),
               f"- Aggregates/agents without activity evidence: {len(hours['agents_or_aggregates_missing_activity'])}.",
               f"- Omitted by time/boundary/filter: {json.dumps(result['coverage']['omitted'])}.",
               f"- Unavailable primary sources: {result['coverage']['unavailable_primary_sources']}; source issues: {len(result['coverage']['source_issues'])}; conflicts: {len(result['coverage']['conflicts'])}; copied responses reattributed: {result['coverage']['copied_responses_reattributed']}.",
