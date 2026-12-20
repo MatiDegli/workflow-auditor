@@ -315,3 +315,29 @@ class PresentTests(unittest.TestCase):
             with mock.patch.object(cli.Path, "write_text", autospec=True) as write, mock.patch.object(cli, "initial_config", return_value=({}, [], [])), redirect_stdout(StringIO()):
                 self.assertEqual(cli.main([*args, "--db", str(self.root/"audit.sqlite"), "--output", str(target)] if args[0] != "init-config" else [*args, "--output", str(target)]), 0)
             self.assertEqual(write.call_args.kwargs.get("encoding"), "utf-8", args[0])
+
+    def test_unit_legend(self):
+        """Fault: report calls other-unit usage unpriced, or changes the one-unit legend."""
+        r = self.view(); q = r["summary"]["list_estimates"][0]; q["complete_for_selection"] = False
+        self.assertIn("+ At least: part of this row's usage is unpriced or unknown.", p.text_report(r, 200))
+        r["summary"]["list_estimates"].append({**q, "unit": "OpenAI_credits_list_estimate"})
+        self.assertIn("+ At least: part of this row's usage is unpriced, unknown or priced in another unit.", p.text_report(r, 200))
+
+    def test_empty_total(self):
+        """Fault: report's empty selection Total shows an unknown price instead of zero."""
+        self.put([], issues=())
+        self.assertRegex(p.text_report(self.view()), r"Total\s+0\s+0.0\s+0\s+0\s+0\n")
+
+    def test_price_as_of_safety(self):
+        """Fault: blocks lets unvalidated price-book as_of controls and bidi reach any text renderer."""
+        from workflow_auditor.query import compare_periods, series
+        unsafe = "date\x00\x1b\x7f\x80\x9f\u200e\u202e\u2066"
+        book = {**BOOK, "as_of": unsafe}
+        self.store.put_config({"sources": [{"name": "test"}], "prices": book})
+        results = ((p.text_report, self.view()), (p.text_series, series(self.store, self.selection, "1h", "UTC")),
+                   (p.text_compare, compare_periods(self.store, self.selection, self.selection)))
+        for render, result in results:
+            for unicode in (True, False):
+                text = render(result, 200, unicode=unicode)
+                self.assertIn("as of date" + "?"*(len(unsafe)-4), text)
+                self.assertIsNone(p.CONTROL.search(text.replace("\n", "")))
