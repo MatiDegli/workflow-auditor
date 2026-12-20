@@ -234,7 +234,7 @@ def main(argv: list[str] | None = None) -> int:
             if args.output.exists():
                 raise ValueError("Configuration already exists")
             config, registered, not_found = initial_config()
-            args.output.write_text(json.dumps(config, indent=2, ensure_ascii=False, allow_nan=False) + "\n")
+            args.output.write_text(json.dumps(config, indent=2, ensure_ascii=False, allow_nan=False) + "\n", encoding="utf-8")
             print(json.dumps({"config": str(args.output), "registered": registered, "not_found": not_found}))
             return 0
         elif args.command == "ingest":
@@ -279,7 +279,7 @@ def main(argv: list[str] | None = None) -> int:
         else:
             text = markdown(result) if fmt == "markdown" else json.dumps(result, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
         if output:
-            output.write_text(text, encoding="utf-8" if args.command == "report" else None)
+            output.write_text(text, encoding="utf-8")
         else:
             sys.stdout.write(text)
         return 0

@@ -3,8 +3,9 @@ from datetime import datetime
 from decimal import Decimal, ROUND_HALF_UP
 import re
 import textwrap
+import unicodedata
 
-CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]")
+CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u200e\u200f\u061c\u2028\u2029\u202a-\u202e\u2066-\u2069]")
 UNITS = {"USD_list": "USD", "OpenAI_credits_list_estimate": "credits"}
 UNKNOWN = "—"
 
@@ -21,6 +22,17 @@ def ascii_text(value):
 
 def count(value):
     return f"{value:,}"
+
+
+def counted(value, words):
+    singular = dict(events="event", agents="agent", aggregates="aggregate", sources="source", issues="issue", conflicts="conflict", copies="copy", mismatches="mismatch", receipts="receipt", responses="response", files="file", observations="observation")
+    if value == 1:
+        words = re.sub(r"\b(" + "|".join(singular) + r")\b", lambda m: singular[m[0]], words)
+    return f"{count(value)} {words}"
+
+
+def display_width(value):
+    return sum(0 if unicodedata.combining(c) or unicodedata.category(c) == "Cf" else 2 if unicodedata.east_asian_width(c) in "WF" else 1 for c in value)
 
 
 def tokens(value):
@@ -54,20 +66,22 @@ def span(low, high):
     return b if equal or a == b else f"{a}–{b}"
 
 
-def share(value, whole, biggest):
+def share(value, whole, biggest, unicode=True):
     if value is None or not whole:
         return UNKNOWN
     pct = value / whole * 100
     label = "<0.1%" if 0 < pct < Decimal("0.05") else f"{pct.quantize(Decimal('.1'), rounding=ROUND_HALF_UP):.1f}%"
     blocks = min(64, int(value / biggest * 64)) if biggest else 0
     bar = "█" * (blocks // 8) + ("", "▏", "▎", "▍", "▌", "▋", "▊", "▉")[blocks % 8]
+    if not unicode:
+        bar = "#" * ((blocks + 4) // 8)
     return f"{label:>6} {bar:<8}"
 
 
 def short_names(values):
     # Non-path names (including configured aliases with slashes) stay as supplied.
     parts = {v: v.replace("\\", "/").strip("/").split("/") if v.startswith(("/", "\\")) or re.match(r"^[A-Za-z]:[\\/]", v) else [v]
-             for v in values}
+             for v in values if isinstance(v, str)}
     depths = dict.fromkeys(parts, 1)
     while True:
         shown = {v: "/".join(p[-depths[v]:]) for v, p in parts.items()}
@@ -82,13 +96,15 @@ def style(value, code, color):
     return f"\033[{code}m{value}\033[0m" if color and code and value else value
 
 
-def table(head, rows, right, width, total=None, color=False, kinds=None):
+def table(head, rows, right, width, total=None, color=False, kinds=None, unicode=True):
     kinds = kinds or ["name" if not r else "number" for r in right]
+    convert = clean if unicode else lambda v: ascii_text(clean(v))
+    head, rows, total = [convert(c) for c in head], [[convert(c) for c in row] for row in rows], [convert(c) for c in total] if total else None
     body = rows + ([total] if total else [])
     marked = [r and any(row[i].endswith(("*", "+")) for row in body) for i, r in enumerate(right)]
     grid = [[c + " " if marked[i] and not c.endswith(("*", "+")) else c for i, c in enumerate(row)]
             for row in [head] + body]
-    widths = [max(len(row[i]) for row in grid) for i in range(len(head))]
+    widths = [max(display_width(row[i]) for row in grid) for i in range(len(head))]
     excess = sum(widths) + 2 * (len(head) - 1) - width
     for i, kind in enumerate(kinds):
         cut = min(max(excess, 0), max(widths[i] - 8, 0)) if kind == "name" else 0
@@ -97,8 +113,15 @@ def table(head, rows, right, width, total=None, color=False, kinds=None):
     for n, row in enumerate(grid):
         cells = []
         for i, (c, w, r, kind) in enumerate(zip(row, widths, right, kinds)):
-            c = c if len(c) <= w else c[:w-1] + "…"
-            c = c.rjust(w) if r else c.ljust(w)
+            if display_width(c) > w:
+                marker, prefix = ("…" if unicode else "..."), ""
+                for ch in c:
+                    if display_width(prefix + ch) > w - len(marker):
+                        break
+                    prefix += ch
+                c = prefix + marker
+            padding = " " * (w - display_width(c))
+            c = padding + c if r else c + padding
             if i == len(row)-1:
                 c = c.rstrip()
             code = "1" if n == 0 or total is not None and n == len(grid)-1 else {"name": "34", "money": "32"}.get(kind, "")
@@ -106,12 +129,12 @@ def table(head, rows, right, width, total=None, color=False, kinds=None):
                 code = "1;32"
             c = style(c, code, color) if code else c
             if color and kind == "share":
-                c = re.sub(r"[█▏▎▍▌▋▊▉]+", lambda m: style(m[0], "35", True), c)
+                c = re.sub(r"[█▏▎▍▌▋▊▉#]+", lambda m: style(m[0], "35", True), c)
             if color and r:
                 c = re.sub(r"[*+]", lambda m: style(m[0], "1;33", True), c)
             cells.append(c)
         if total is not None and n == len(grid)-1:
-            lines.append(style("─" * (sum(widths) + 2 * (len(head)-1)), "2", color))
+            lines.append(style(("─" if unicode else "-") * (sum(widths) + 2 * (len(head)-1)), "2", color))
         lines.append("  ".join(cells).rstrip())
     return lines
 
@@ -121,7 +144,7 @@ def text_report(result, width=100, color=False, unicode=True):
     partial = result["status"] == "partial"
     act = s["activity"]
     units = sorted({q["unit"] for q in s["list_estimates"]}, key=lambda u: (u not in UNITS, list(UNITS).index(u) if u in UNITS else u))
-    keys = list(result["groups"][0]["group"]) if result["groups"] else ["repo"]
+    keys = list(result["groups"][0]["group"]) if result["groups"] else ["group"]
     repos = {g["group"]["repo"] for g in result["groups"] if "repo" in g["group"]} | set(sel["repos"])
     names = short_names(repos)
     single = len(units) == 1
@@ -147,7 +170,7 @@ def text_report(result, width=100, color=False, unicode=True):
                           "unpriced" if row["unpriced_events"] and not found else "0" if row["zero_usage_events"] and not found else UNKNOWN)
         if single:
             q = found.get(units[0])
-            values += ["  100%" if total else share(Decimal(q["known_max"]) if q else None, whole, biggest),
+            values += ["  100%" if total and whole else share(Decimal(q["known_max"]) if q else None, whole, biggest, unicode),
                        span(q["per_agent_hour_min"], q["per_agent_hour_max"]) if q and not partial else UNKNOWN]
         return values
 
@@ -155,7 +178,7 @@ def text_report(result, width=100, color=False, unicode=True):
         found = quotes(row)
         return tuple(-Decimal(found[u]["known_max"]) if u in found else Decimal(1) for u in units) + (bool(row["unpriced_events"]), -row["events"], tuple(clean(v) for v in row["group"].values()))
 
-    rows = [[clean(names.get(v, v) if k == "repo" else UNKNOWN if v is None else v) for k, v in g["group"].items()] + cells(g)
+    rows = [[clean(UNKNOWN if not isinstance(v, str) else names.get(v, v) if k == "repo" else v) for k, v in g["group"].items()] + cells(g)
             for g in sorted(result["groups"], key=sort_key)]
     total = ["Total"] + [""] * (len(keys)-1) + cells(s, True)
     head = [{"repo": "Repository"}.get(k, k.title()) for k in keys] + ["Events", "Agent-h", "Input", "Output"] + ["List " + UNITS.get(u, clean(u)) for u in units]
@@ -164,15 +187,24 @@ def text_report(result, width=100, color=False, unicode=True):
     kinds = ["name"] * len(keys) + ["number"] * 4 + ["money"] * max(1, len(units)) + (["share", "number"] if single else [])
     out = [style("Workflow audit", "1", color), ""]
 
-    def block(label, value, code=""):
+    seen = set()
+
+    def block(label, value, code="", indent=None):
         if value:
-            indent = max(12, len(label)+2)
-            lines = textwrap.wrap(clean(value), max(1, width-indent), break_long_words=False, break_on_hyphens=False) or [""]
+            if label == "Notes" and label in seen:
+                label = ""
+            seen.add(label)
+            indent = indent or (12 if len(label) <= 11 else len(label)+2)
+            value = clean(value) if unicode else ascii_text(clean(value))
+            lines = textwrap.wrap(value, max(1, width-indent), break_long_words=False, break_on_hyphens=False) or [""]
             out.extend(style(f"{label:<{indent-1}}", "2", color) + " " + style(lines[0], code, color) if i == 0 else " " * indent + style(line, code, color)
                        for i, line in enumerate(lines))
 
     def when(value):
-        return datetime.fromisoformat(value).strftime("%a %b %d %Y %H:%M UTC") if value else None
+        if not value:
+            return None
+        dt = datetime.fromisoformat(value)
+        return dt.strftime("%a %b %d %Y %H:%M" + (":%S" if dt.second else "") + " UTC")
 
     since, until = when(sel["since_utc"]), when(sel["until_exclusive_utc"])
     block("Window", f"{since} → {until}" if since and until else f"since {since}" if since else f"until {until}" if until else "all history")
@@ -186,42 +218,44 @@ def text_report(result, width=100, color=False, unicode=True):
     matched = ack["entries"]["matched"] if ack else 0
     if matched:
         block("", f"Source issues acknowledged: {matched}; unknown usage may be missing." + ("" if partial else " Released totals use unchanged recorded amounts."), "33")
-    out += [""] + table(head, rows, [k not in ("name", "share") for k in kinds], width, total, color, kinds) + [""]
+    out += [""] + table(head, rows, [k not in ("name", "share") for k in kinds], width, total, color, kinds, unicode) + [""]
     for on, note in ((not additive, "* Agents work across groups, so the total is not the column's sum."), (lower_bound, "+ At least: part of this row's usage is unpriced or unknown.")):
         if on:
             out.extend(style(line[0], "1;33", color) + style(line[1:], "2", color) if line.startswith(("*", "+")) else style(line, "2", color)
-                       for line in textwrap.wrap(note, max(8, width)))
+                       for line in textwrap.wrap(note, max(8, width), subsequent_indent="  "))
+    if not additive or lower_bound:
+        out.append("")
     activity = f"{hours(act['agent_hours'])} agent-hours over {hours(act['project_active_hours'])} h of activity; {hours(act['parallelism'])} agents at once on average" if act["agent_hours"] is not None else f"{hours(act['known_agent_hours'])} known agent-hours; the total is withheld"
     block("Activity", activity + "; method " + act["method"])
     block("Prices", f"list-price equivalents as of {result['price_basis']['as_of'] or UNKNOWN}; not billing; registered sources only")
     omitted = cov["omitted"]
     words = {"outside_window": "events outside the window", "filters": "filtered out", "unknown_time": "with unknown time", "aggregate_crosses_boundary": "crossing aggregates withheld"}
-    block("Not counted", "; ".join(f"{count(v)} {words.get(k, k)}" for k, v in omitted.items() if v))
+    block("Not counted", "; ".join(counted(v, words.get(k, k)) for k, v in omitted.items() if v))
     issues = [(s["unpriced_events"], "unpriced events (tokens kept)"), (len(act["agents_or_aggregates_missing_activity"]), "agents or aggregates without activity evidence"), (cov["unavailable_primary_sources"], "unavailable primary sources"),
               (len(cov["source_issues"]), "source issues" + (f" ({matched} acknowledged)" if matched else "")), (len(cov["conflicts"]), "conflicts"), (len(cov["speed_geo_mismatches"]), "copies disagreeing on speed or geo (unpriced)")]
     rotation = cov.get("rotated_sources", {})
     issues += [(rotation.get(k, 0), word) for k, word in (("attribution_mismatches", "retained attribution mismatches"), ("adapter_version_mismatches", "retained adapter-version mismatches"), ("unverified_receipts", "retained unverified receipts"))]
-    issue_text = "; ".join(f"{count(n)} {word}" for n, word in issues if n)
+    issue_text = "; ".join(counted(n, word) for n, word in issues if n)
     block("Issues", issue_text or "none", "33" if issue_text else "")
     notes = [(s["zero_usage_events"], "zero-usage events priced at 0"), (cov["copied_responses_reattributed"], "copied responses reattributed")]
-    block("Notes", "; ".join(f"{count(n)} {word}" for n, word in notes if n))
+    block("Notes", "; ".join(counted(n, word) for n, word in notes if n))
     labels = cov.get("labels")
     if labels:
-        block("Notes", f"Labels: {count(labels['unlabeled_events'])} unlabeled events; {count(labels['overlapping_events'])} matched more than one label")
+        block("Notes", f"Labels: {counted(labels['unlabeled_events'], 'unlabeled events')}; {count(labels['overlapping_events'])} matched more than one label")
     if omitted["aggregate_crosses_boundary"]:
         block("Notes", "Crossing aggregates are withheld from tokens and prices, never prorated; agent-hours stay blank unless they carry their own activity evidence.")
     if rotation.get("files"):
-        block("Notes", f"Retained rotation: {count(rotation['files'])} files ({count(rotation['primary_files'])} primary); {count(rotation['observations'])} stored observations before deduplication")
+        block("Notes", f"Retained rotation: {counted(rotation['files'], 'files')} ({count(rotation['primary_files'])} primary); {counted(rotation['observations'], 'stored observations before deduplication')}")
     excluded, inactive = cov.get("retained_history_excluded", []), cov.get("inactive_registrations", [])
     if excluded:
-        block("Notes", f"Membership exclusions: {count(len(excluded))} captured files; {count(sum(x['observations'] for x in excluded))} stored observations excluded from active totals")
+        block("Notes", f"Membership exclusions: {counted(len(excluded), 'captured files')}; {counted(sum(x['observations'] for x in excluded), 'stored observations excluded from active totals')}")
     if inactive:
-        block("Notes", f"Inactive registrations: {count(len(inactive))}; {count(sum(x['captured_files'] for x in inactive))} captured files; {count(sum(x['observations'] for x in inactive))} stored observations excluded from active totals")
+        block("Notes", f"Inactive registrations: {count(len(inactive))}; {counted(sum(x['captured_files'] for x in inactive), 'captured files')}; {counted(sum(x['observations'] for x in inactive), 'stored observations excluded from active totals')}")
     if ack:
         digest = clean(ack["file_sha256"])
         block("Acknowledgments", "; ".join(f"{k} {v}" for k, v in ack["entries"].items()) + f"; file {digest[:8]}…{digest[-8:]}")
         for entry in ack["dispositions"]:
-            block("", "; ".join(clean(entry[k]) for k in ("disposition", "code", "line", "registration")) + "; " + clean(entry["path"].replace("\\", "/").rsplit("/", 1)[-1]))
+            block("", "; ".join(clean(entry[k]) for k in ("disposition", "code", "line", "registration")) + "; " + clean(entry["path"].replace("\\", "/").rsplit("/", 1)[-1]), indent=len("Acknowledgments")+2)
     out += ["", "Exact values and provenance: --format json"]
     text = "\n".join(out) + "\n"
     return text if unicode else ascii_text(text)

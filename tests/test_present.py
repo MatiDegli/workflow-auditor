@@ -74,7 +74,7 @@ class PresentTests(unittest.TestCase):
 
     def test_safety(self):
         """Fault: repository, model, agent, label or acknowledgment bypasses sanitizing."""
-        unsafe = "bad" + "".join(map(chr, [0, 9, 10, 13, 27, 127, 128, 159, *range(0x202a, 0x202f), *range(0x2066, 0x206a)]))
+        unsafe = "bad" + "".join(map(chr, [0, 9, 10, 13, 27, 127, 128, 159, 0x200e, 0x200f, 0x061c, 0x2028, 0x2029, *range(0x202a, 0x202f), *range(0x2066, 0x206a)]))
         self.put([point(repo="/synthetic/"+unsafe, model=unsafe, agent=unsafe)], issues=())
         r = self.view(group_by=("repo", "model", "agent")); r["groups"][0]["group"]["label"] = unsafe
         r["coverage"]["acknowledgments"] = report(self.store, self.selection, acknowledgments=self.parsed([{**self.entry, "path": "/synthetic/"+unsafe, "registration": unsafe}]))["coverage"]["acknowledgments"]
@@ -96,12 +96,12 @@ class PresentTests(unittest.TestCase):
         self.assertNotIn("None", self.output("--format", "text", "--group-by", "agent"))
 
     def test_width(self):
-        """Fault: width 40 cuts numeric cells or shrinks labels below eight characters."""
+        """Fault: Numbers never shrink: an overflowing table cuts labels to eight cells and keeps long numbers."""
         self.put([point(repo="a-very-long-synthetic-repository")], issues=())
         text = self.output("--format", "text", "--group-by", "repo", env={"COLUMNS": "40"})
         self.assertIn("a-very-…", text); self.assertIn("1.00", text)
-        lines = p.table(["Label", "Amount"], [["long-synthetic-label", "123,456,789.01"]], [False, True], 40)
-        self.assertIn("123,456,789.01", lines[1])
+        lines = p.table(["Label", "Amount"], [["long-synthetic-label", "123,456,789.01"]], [False, True], 10)
+        self.assertIn("123,456,789.01", lines[1]); self.assertEqual(lines[1].split("  ")[0], "long-sy…")
         self.assertGreater(len(next(x for x in text.splitlines() if x.startswith("Total"))), 40)
 
     def test_numbers(self):
@@ -120,7 +120,8 @@ class PresentTests(unittest.TestCase):
         r = self.view()
         for row in [r["summary"], *r["groups"]]:
             row["list_estimates"][0].update(known_min="0", known_max="0")
-        self.assertIn("100%", next(x for x in self.output("--format", "text", result=r).splitlines() if x.startswith("Total")))
+        total = next(x for x in self.output("--format", "text", result=r).splitlines() if x.startswith("Total"))
+        self.assertNotIn("%", total); self.assertIn("—", total)
 
     def test_markers(self):
         """Fault: star always appears, plus never appears, or marker digits lose alignment."""
@@ -151,11 +152,12 @@ class PresentTests(unittest.TestCase):
         self.assertIn("0", next(x for x in self.output("--format", "text").splitlines() if x.startswith("Total")))
 
     def test_units(self):
-        """Fault: mixed units are summed, merged, or given Share/rates."""
+        """Fault: Units order: mixed units are reordered, summed, merged, or given Share/rates."""
         book = json.loads(json.dumps(BOOK)); book["models"]["credits"] = {**book["models"]["test"], "unit": "OpenAI_credits_list_estimate"}
         self.store.put_config({"sources": [{"name": "test"}], "prices": book})
         self.put([point("a"), point("b", model="credits", tokens=replace(point().tokens, input_total=200))], issues=())
         text = self.output("--format", "text")
+        self.assertLess(text.index("List USD"), text.index("List credits"))
         self.assertEqual(text.count("List USD"), 1); self.assertEqual(text.count("List credits"), 1)
         self.assertNotIn("Share", text); self.assertNotIn("/agent-h", text)
         total = next(x for x in text.splitlines() if x.startswith("Total"))
@@ -191,3 +193,125 @@ class PresentTests(unittest.TestCase):
         for phrase in ("never prorated", "stored observations", "Acknowledgments", "unmatched 1", "observed_own_intervals_v1"):
             self.assertIn(phrase, text)
         self.assertNotIn("reason", text); self.assertNotIn(fixtures.MARKER, text)
+
+    def test_ascii_layout(self):
+        """Fault: ASCII conversion after layout shifts cut rows or rounds bars up."""
+        self.put([point(repo="a-very-long-synthetic-repository")], issues=())
+        text = self.output("--format", "text", "--group-by", "repo", encoding="ascii", env={"COLUMNS": "60"})
+        rows = [x for x in text.splitlines() if x.startswith(("a-ver", "Total"))]
+        self.assertIn("a-ver...", rows[0]); self.assertEqual([x.index("1") for x in rows], [rows[0].index("1")]*2)
+        self.assertIn("-"*len(rows[1]), text)
+        grid = p.table(["Name…", "N"], [["a…", "1"], ["plain", "1"]], [False, True], 60, total=["Total", "2"], unicode=False)
+        self.assertEqual(grid[1].index("1"), grid[2].index("1")); self.assertTrue("\n".join(grid).isascii())
+        for eighths in (1, 3, 4, 9, 12, 63, 64):
+            self.assertEqual(p.share(Decimal(eighths), Decimal(64), Decimal(64), False).count("#"), (eighths+4)//8)
+        r = self.view(); r["price_basis"]["as_of"] = "date…→"*4
+        self.assertTrue(all(len(x) <= 60 for x in p.text_report(r, 60, unicode=False).splitlines() if x.startswith(("Prices", "            "))))
+
+    def test_display_cells(self):
+        """Fault: wide, combining or format characters break column sizing, padding or cutting."""
+        self.assertEqual(p.display_width("界cafe\u0301\u200d"), 6)
+        for width in (60, 10):
+            grid = p.table(["Name", "N"], [["界"*10, "1"], ["cafe\u0301", "1"], ["x\u200d", "1"]], [False, True], width, ["Total", "1"])
+            measured = [len(x)+x.count("界")-x.count("\u0301")-x.count("\u200d") for x in grid]
+            self.assertEqual(measured, [23 if width == 60 else 11]*len(grid))
+            if width == 10:
+                self.assertEqual(grid[1].split()[0], "界界界…")
+
+    def test_blocks(self):
+        """Fault: footer values, Notes continuations or acknowledgment entries start in the wrong column."""
+        self.put(); r = report(self.store, self.selection, acknowledgments=self.parsed())
+        r["coverage"].update(labels=dict(unlabeled_events=1, overlapping_events=0))
+        r["coverage"]["omitted"]["outside_window"] = 1; r["summary"]["zero_usage_events"] = 1
+        lines = p.text_report(r, 60).splitlines()
+        for label in ("Window", "Status", "Activity", "Prices", "Not counted", "Issues", "Notes"):
+            line = next(x for x in lines if x.startswith(label))
+            self.assertEqual(len(line)-len(line[len(label):].lstrip()), 12)
+        self.assertEqual(sum(x.startswith("Notes") for x in lines), 1)
+        self.assertTrue(next(x for x in lines if "Labels:" in x).startswith(" "*12+"Labels:"))
+        start = next(i for i, x in enumerate(lines) if x.startswith("Acknowledgments"))
+        self.assertTrue(lines[start].startswith("Acknowledgments  matched"))
+        self.assertTrue(all(x.startswith(" "*17) for x in lines[start+1:] if x and not x.startswith("Exact")))
+        self.assertTrue(any(x.startswith(" "*12+"observed_own") for x in lines))
+
+    def test_footnotes(self):
+        """Fault: footnotes lack exact text, conditional markers, blank separators or two-space wrapping."""
+        star = "* Agents work across groups, so the total is not the column's sum."
+        plus = "+ At least: part of this row's usage is unpriced or unknown."
+        for additive, complete in ((True, True), (False, True), (True, False), (False, False)):
+            r = self.view(); r["group_activity_totals_are_additive"] = additive
+            for row in [r["summary"], *r["groups"]]:
+                row["list_estimates"][0]["complete_for_selection"] = complete
+            text = p.text_report(r, 200); self.assertNotIn("\n\n\n", text)
+            table = text.split("Total", 1)[1].split("\n", 1)[0]
+            for marker, note, on in (("*", star, not additive), ("+", plus, not complete)):
+                self.assertEqual(marker in table, on); self.assertEqual(note in text, on)
+            if not additive or not complete:
+                self.assertIn("\n\n"+(star if not additive else plus), text); self.assertIn("\n\nActivity", text)
+        narrow = p.text_report(r, 40)
+        self.assertIn("\n  total is not the column's sum.", narrow)
+        self.assertIn("\n  unpriced or unknown.", narrow)
+
+    def test_release_filters(self):
+        """Fault: the full ready acknowledgment sentence or explicit provider filter disappears."""
+        self.put(); self.parsed()
+        text = self.output("--format", "text", "--acknowledgments", str(self.ack), "--provider", "test", env={"COLUMNS": "200"})
+        self.assertIn("Released totals use unchanged recorded amounts.", text)
+        self.assertIn("Issues      1 source issue (1 acknowledged)", text)
+        self.assertIn("Filters     provider test", text); self.assertNotIn("Filters", self.output("--format", "text"))
+
+    def test_share_summary_partial(self):
+        """Fault: Share loses its scale, Total sums rows, or partial rows use complete hours."""
+        self.put([point("a", repo="larger", tokens=replace(point().tokens, input_total=300)), point("b", repo="smaller")], issues=())
+        r = self.view(group_by=("repo",)); r["groups"][0]["events"] = 999
+        text = p.text_report(r, 200); lines = text.splitlines()
+        self.assertIn("75.0% ████████", next(x for x in lines if x.startswith("larger")))
+        self.assertIn("25.0% ██▋ ", next(x for x in lines if x.startswith("smaller")))
+        self.assertEqual(next(x for x in lines if x.startswith("Total")).split()[1], "2")
+        r["status"] = "partial"
+        for row in r["groups"]:
+            row["activity"].update(agent_hours=99, known_agent_hours=2.5)
+        self.assertTrue(all("2.5" in x and "99.0" not in x for x in p.text_report(r, 200).splitlines() if x.startswith(("larger", "smaller"))))
+
+    def test_edges(self):
+        """Fault: seconds vanish, empty groups invent a key, None crashes, or unit headers leak controls."""
+        self.assertEqual(p.short_names([None, 3]), {})
+        r = self.view(); r["selection"].update(since_utc="2026-10-23T01:00:59Z", until_exclusive_utc="2026-10-23T02:00:00Z")
+        text = p.text_report(r, 200)
+        self.assertIn("Fri Oct 23 2026 01:00:59 UTC", text); self.assertIn("Fri Oct 23 2026 02:00 UTC", text)
+        for row in [r["summary"], *r["groups"]]:
+            row["list_estimates"][0]["unit"] = "unsafe\x1bunit"
+        r["groups"][0]["group"] = {"repo": None}
+        text = p.text_report(r, 200)
+        self.assertIn("List unsafe?unit", text); self.assertNotIn("\x1b", text)
+        self.assertTrue(any(x.startswith("— ") for x in text.splitlines()))
+        r["groups"] = []
+        self.assertIn("Group ", p.text_report(r)); self.assertNotIn("Repository", p.text_report(r))
+
+    def test_singular(self):
+        """Fault: one event, issue or retained-history count keeps a plural noun."""
+        for plural, singular in (("events outside the window", "event outside the window"), ("unpriced events (tokens kept)", "unpriced event (tokens kept)"), ("agents or aggregates without activity evidence", "agent or aggregate without activity evidence"), ("unavailable primary sources", "unavailable primary source"), ("source issues", "source issue"), ("conflicts", "conflict"), ("copies disagreeing on speed or geo (unpriced)", "copy disagreeing on speed or geo (unpriced)"), ("retained attribution mismatches", "retained attribution mismatch"), ("retained adapter-version mismatches", "retained adapter-version mismatch"), ("retained unverified receipts", "retained unverified receipt"), ("zero-usage events priced at 0", "zero-usage event priced at 0"), ("copied responses reattributed", "copied response reattributed"), ("unlabeled events", "unlabeled event"), ("files", "file"), ("captured files", "captured file"), ("stored observations", "stored observation")):
+            for n in (0, 1, 2):
+                self.assertEqual(p.counted(n, plural), f"{n} {singular if n == 1 else plural}")
+
+        r = self.view(); cov = r["coverage"]
+        r["summary"].update(unpriced_events=1, zero_usage_events=1)
+        r["summary"]["activity"]["agents_or_aggregates_missing_activity"] = ["synthetic"]
+        cov.update(unavailable_primary_sources=1, source_issues=[{}], conflicts=[{}], copied_responses_reattributed=1, speed_geo_mismatches=[{}],
+                   labels=dict(unlabeled_events=1, overlapping_events=1), omitted=dict(outside_window=1, unknown_time=1, aggregate_crosses_boundary=1, filters=1),
+                   rotated_sources=dict(files=1, primary_files=1, observations=1, attribution_mismatches=1, adapter_version_mismatches=1, unverified_receipts=1),
+                   retained_history_excluded=[dict(observations=1)], inactive_registrations=[dict(captured_files=1, observations=1)])
+        text = p.text_report(r, 2000)
+        for phrase in ("1 event outside the window", "1 crossing aggregate withheld", "1 unpriced event (tokens kept)", "1 agent or aggregate without activity evidence", "1 unavailable primary source", "1 source issue", "1 conflict", "1 copy disagreeing", "1 retained attribution mismatch", "1 retained adapter-version mismatch", "1 retained unverified receipt", "1 zero-usage event priced at 0", "1 copied response reattributed", "1 unlabeled event", "1 file (1 primary); 1 stored observation", "1 captured file; 1 stored observation"):
+            self.assertRegex(text, re.escape(phrase)+r"(?!\w)")
+        self.assertIn("Membership exclusions: 1 captured file; 1 stored observation", text)
+        self.assertIn("Inactive registrations: 1; 1 captured file; 1 stored observation", text)
+
+    def test_output_encoding(self):
+        """Fault: an --output path depends on the locale rather than explicit UTF-8."""
+        target = self.root/"out"
+        commands = (["report"], ["series", "--every", "day", *fixtures.WINDOW], ["compare", "--before-start", "2026-10-20T10:00:00Z", "--before-end", "2026-10-20T11:00:00Z", "--after-start", "2026-10-20T11:00:00Z", "--after-end", "2026-10-20T12:00:00Z"], ["init-config"])
+        for args in commands:
+            with mock.patch.object(cli.Path, "write_text", autospec=True) as write, mock.patch.object(cli, "initial_config", return_value=({}, [], [])), redirect_stdout(StringIO()):
+                self.assertEqual(cli.main([*args, "--db", str(self.root/"audit.sqlite"), "--output", str(target)] if args[0] != "init-config" else [*args, "--output", str(target)]), 0)
+            self.assertEqual(write.call_args.kwargs.get("encoding"), "utf-8", args[0])
