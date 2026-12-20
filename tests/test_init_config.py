@@ -153,7 +153,7 @@ class InitConfigTests(unittest.TestCase):
         self.assertIn('Found: ~/.claude/projects.', config['notes'])
         self.assertIn('Not found: ~/.codex/sessions.', config['notes'])
         self.assertEqual((config['repo_aliases'], config['agent_roles'], config['type_roles']), ({}, {}, {}))
-        self.assertTrue(config['price_book'].endswith('prices-20261022.json'))
+        self.assertTrue(config['price_book'].endswith('prices-20261220.json'))
 
     def test_relative_environment_variable_is_written_absolute(self):
         """Fault: a relative root is written that breaks from another directory."""

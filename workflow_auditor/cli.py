@@ -202,7 +202,7 @@ def initial_config() -> tuple[dict, list[str], list[str]]:
              f"{'The default folders are registered anyway. ' if not registered else ''}"
              "Add explicit Windows roots and GLM report/router sources. Unclassified roles stay unknown.")
     config = {"sources": sources or defaults, "repo_aliases": {}, "agent_roles": {}, "type_roles": {},
-              "price_book": str(Path(__file__).resolve().parent.parent / "prices-20261022.json"),
+              "price_book": str(Path(__file__).resolve().parent.parent / "prices-20261220.json"),
               "notes": notes}
     return config, registered, not_found
 
