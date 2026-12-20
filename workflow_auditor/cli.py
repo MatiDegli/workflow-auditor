@@ -13,7 +13,7 @@ from .adapters import ingest, local_path, validate_config
 from .acknowledgments import parse_acknowledgments
 from .labels import read_labels
 from .model import timestamp
-from .present import text_report
+from .present import text_compare, text_report, text_series
 from .query import UNPRICED_REASONS, Selection, compare_periods, report, series
 from .store import Store
 
@@ -228,8 +228,7 @@ def main(argv: list[str] | None = None) -> int:
         sub.add_argument("--activity", choices=("buckets", "observed"), default="buckets")
         sub.add_argument("--bucket-seconds", type=int, default=600)
         sub.add_argument("--prices", type=Path, help="Explicit revaluation using another dated price book")
-        sub.add_argument("--format", choices=("json", "markdown", "text", "auto") if command == "report" else ("json", "markdown"),
-                         default="auto" if command == "report" else "json")
+        sub.add_argument("--format", choices=("json", "markdown", "text", "auto"), default="auto")
         sub.add_argument("--output", type=Path)
         if command in ("report", "series"):
             sub.add_argument("--acknowledgments", type=Path, help="Explicit source-issue acknowledgments file")
@@ -291,7 +290,8 @@ def main(argv: list[str] | None = None) -> int:
         if fmt == "text":
             color = terminal and not os.environ.get("NO_COLOR") and os.environ.get("TERM") != "dumb"
             unicode = bool(output) or (sys.stdout.encoding or "").lower().replace("-", "").replace("_", "") == "utf8"
-            text = text_report(result, shutil.get_terminal_size(fallback=(100, 24)).columns, color, unicode)
+            render = {"report": text_report, "series": text_series, "compare": text_compare}[args.command]
+            text = render(result, shutil.get_terminal_size(fallback=(100, 24)).columns, color, unicode)
         else:
             text = markdown(result) if fmt == "markdown" else json.dumps(result, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
         if output:

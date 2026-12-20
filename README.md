@@ -83,12 +83,12 @@ Use the same script with your own fixtures to guard an accounting history agains
 
 ## Output formats
 
-`report` shows text on a terminal and JSON when piped or written with `--output`.
+`report`, `series` and `compare` show text on a terminal and JSON when piped or written
+with `--output`.
 Choose explicitly with `--format text`, `json`, `markdown` or `auto` (the default).
 `NO_COLOR=1` disables terminal color. Files use UTF-8 and contain no color codes.
 Exact values and provenance live in JSON; use `--group-by` and filters such as
-`--repo example-app` or `--provider anthropic` for detail. `series` and `compare` keep JSON by
-default and also accept `--format markdown`.
+`--repo example-app` or `--provider anthropic` for detail.
 
 ## Importing your own logs
 

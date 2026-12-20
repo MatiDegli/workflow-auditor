@@ -127,10 +127,14 @@ def table(head, rows, right, width, total=None, color=False, kinds=None, unicode
             code = "1" if n == 0 or total is not None and n == len(grid)-1 else {"name": "34", "money": "32"}.get(kind, "")
             if total is not None and n == len(grid)-1 and kind == "money":
                 code = "1;32"
+            if n and kinds[0] == "metric" and i in (1, 2) and (row[0].startswith("List ") or "/agent-h" in row[0]):
+                code = "32"
+            if kind == "status" and n:
+                code = "1;31" if c.lstrip().startswith("partial") else "1;32" if c.lstrip().startswith("ready") else "33"
             c = style(c, code, color) if code else c
             if color and kind == "share":
                 c = re.sub(r"[█▏▎▍▌▋▊▉#]+", lambda m: style(m[0], "35", True), c)
-            if color and r:
+            if color and (r or kind == "period"):
                 c = re.sub(r"[*+]", lambda m: style(m[0], "1;33", True), c)
             cells.append(c)
         if total is not None and n == len(grid)-1:
@@ -139,54 +143,18 @@ def table(head, rows, right, width, total=None, color=False, kinds=None, unicode
     return lines
 
 
-def text_report(result, width=100, color=False, unicode=True):
-    s, cov, sel = result["summary"], result["coverage"], result["selection"]
-    partial = result["status"] == "partial"
-    act = s["activity"]
-    units = sorted({q["unit"] for q in s["list_estimates"]}, key=lambda u: (u not in UNITS, list(UNITS).index(u) if u in UNITS else u))
-    keys = list(result["groups"][0]["group"]) if result["groups"] else ["group"]
-    repos = {g["group"]["repo"] for g in result["groups"] if "repo" in g["group"]} | set(sel["repos"])
-    names = short_names(repos)
-    single = len(units) == 1
-    quotes = lambda row: {q["unit"]: q for q in row["list_estimates"]}
-    whole = Decimal(quotes(s)[units[0]]["known_max"]) if single else 0
-    biggest = max((Decimal(q["known_max"]) for g in result["groups"] for q in g["list_estimates"]), default=0) if single else 0
-    additive = result["group_activity_totals_are_additive"]
-    lower_bound = False
+def status_text(value, short=False):
+    return {"partial": "partial" if short else "partial: complete totals withheld, known subtotals shown",
+            "ready_with_missing_metrics": "missing metrics" if short else "ready, some metrics missing"}.get(value, value)
 
-    def cells(row, total=False):
-        nonlocal lower_bound
-        t = row["known_token_subtotals"] if partial else row["tokens"]
-        h = row["activity"]["known_agent_hours" if partial else "agent_hours"]
-        values = [count(row["events"]), hours(h) + ("*" if total and not additive else ""), tokens(t["input_total"]), tokens(t["output_total"])]
-        found = quotes(row)
-        if not units:
-            values.append("unpriced" if row["unpriced_events"] else "0" if row["zero_usage_events"] else UNKNOWN)
-        for unit in units:
-            q = found.get(unit)
-            incomplete = q is not None and not q["complete_for_selection"]
-            lower_bound |= incomplete
-            values.append(span(q["known_min"], q["known_max"]) + ("+" if incomplete else "") if q else
-                          "unpriced" if row["unpriced_events"] and not found else "0" if row["zero_usage_events"] and not found else UNKNOWN)
-        if single:
-            q = found.get(units[0])
-            values += ["  100%" if total and whole else share(Decimal(q["known_max"]) if q else None, whole, biggest, unicode),
-                       span(q["per_agent_hour_min"], q["per_agent_hour_max"]) if q and not partial else UNKNOWN]
-        return values
 
-    def sort_key(row):
-        found = quotes(row)
-        return tuple(-Decimal(found[u]["known_max"]) if u in found else Decimal(1) for u in units) + (bool(row["unpriced_events"]), -row["events"], tuple(clean(v) for v in row["group"].values()))
+def prose(out, text, width, color, unicode, code="2"):
+    text = clean(text) if unicode else ascii_text(clean(text))
+    out.extend(style(line[0], "1;33", color) + style(line[1:], code, color) if line.startswith(("*", "+")) else style(line, code, color)
+               for line in textwrap.wrap(text, max(8, width), subsequent_indent="  "))
 
-    rows = [[clean(UNKNOWN if not isinstance(v, str) else names.get(v, v) if k == "repo" else v) for k, v in g["group"].items()] + cells(g)
-            for g in sorted(result["groups"], key=sort_key)]
-    total = ["Total"] + [""] * (len(keys)-1) + cells(s, True)
-    head = [{"repo": "Repository"}.get(k, k.title()) for k in keys] + ["Events", "Agent-h", "Input", "Output"] + ["List " + UNITS.get(u, clean(u)) for u in units]
-    head += [] if units else ["List estimate"]
-    head += ["Share", UNITS.get(units[0], clean(units[0])) + "/agent-h"] if single else []
-    kinds = ["name"] * len(keys) + ["number"] * 4 + ["money"] * max(1, len(units)) + (["share", "number"] if single else [])
-    out = [style("Workflow audit", "1", color), ""]
 
+def blocks(out, width, color, unicode):
     seen = set()
 
     def block(label, value, code="", indent=None):
@@ -199,32 +167,21 @@ def text_report(result, width=100, color=False, unicode=True):
             lines = textwrap.wrap(value, max(1, width-indent), break_long_words=False, break_on_hyphens=False) or [""]
             out.extend(style(f"{label:<{indent-1}}", "2", color) + " " + style(lines[0], code, color) if i == 0 else " " * indent + style(line, code, color)
                        for i, line in enumerate(lines))
+    return block
 
-    def when(value):
-        if not value:
-            return None
-        dt = datetime.fromisoformat(value)
-        return dt.strftime("%a %b %d %Y %H:%M" + (":%S" if dt.second else "") + " UTC")
 
-    since, until = when(sel["since_utc"]), when(sel["until_exclusive_utc"])
-    block("Window", f"{since} → {until}" if since and until else f"since {since}" if since else f"until {until}" if until else "all history")
-    filters = [f"{k.rstrip('s')} {', '.join(clean(names.get(v, v) if k == 'repos' else v) for v in sel[k])}"
-               for k in ("repos", "providers", "roles", "agents", "models") if sel.get(k)]
-    filters += ["label " + clean(sel["label"])] if sel.get("label") else []
-    filters += ["including descendants"] if sel.get("include_descendants") else []
-    block("Filters", "; ".join(filters))
-    block("Status", {"partial": "partial: complete totals withheld, known subtotals shown", "ready_with_missing_metrics": "ready, some metrics missing"}.get(result["status"], result["status"]), "1;31" if partial else "33" if result["status"] != "ready" else "1;32")
+def when(value):
+    if not value:
+        return None
+    dt = datetime.fromisoformat(value)
+    return dt.strftime("%a %b %d %Y %H:%M" + (":%S" if dt.second else "") + " UTC")
+
+
+def report_footer(result, block):
+    s, cov = result["summary"], result["coverage"]
+    act = s["activity"]
     ack = cov.get("acknowledgments")
     matched = ack["entries"]["matched"] if ack else 0
-    if matched:
-        block("", f"Source issues acknowledged: {matched}; unknown usage may be missing." + ("" if partial else " Released totals use unchanged recorded amounts."), "33")
-    out += [""] + table(head, rows, [k not in ("name", "share") for k in kinds], width, total, color, kinds, unicode) + [""]
-    for on, note in ((not additive, "* Agents work across groups, so the total is not the column's sum."), (lower_bound, "+ At least: part of this row's usage is unpriced or unknown.")):
-        if on:
-            out.extend(style(line[0], "1;33", color) + style(line[1:], "2", color) if line.startswith(("*", "+")) else style(line, "2", color)
-                       for line in textwrap.wrap(note, max(8, width), subsequent_indent="  "))
-    if not additive or lower_bound:
-        out.append("")
     activity = f"{hours(act['agent_hours'])} agent-hours over {hours(act['project_active_hours'])} h of activity; {hours(act['parallelism'])} agents at once on average" if act["agent_hours"] is not None else f"{hours(act['known_agent_hours'])} known agent-hours; the total is withheld"
     block("Activity", activity + "; method " + act["method"])
     block("Prices", f"list-price equivalents as of {result['price_basis']['as_of'] or UNKNOWN}; not billing; registered sources only")
@@ -244,6 +201,12 @@ def text_report(result, width=100, color=False, unicode=True):
         block("Notes", f"Labels: {counted(labels['unlabeled_events'], 'unlabeled events')}; {count(labels['overlapping_events'])} matched more than one label")
     if omitted["aggregate_crosses_boundary"]:
         block("Notes", "Crossing aggregates are withheld from tokens and prices, never prorated; agent-hours stay blank unless they carry their own activity evidence.")
+    history_footer(cov, block)
+
+
+def history_footer(cov, block):
+    rotation = cov.get("rotated_sources", {})
+    ack = cov.get("acknowledgments")
     if rotation.get("files"):
         block("Notes", f"Retained rotation: {counted(rotation['files'], 'files')} ({count(rotation['primary_files'])} primary); {counted(rotation['observations'], 'stored observations before deduplication')}")
     excluded, inactive = cov.get("retained_history_excluded", []), cov.get("inactive_registrations", [])
@@ -256,6 +219,174 @@ def text_report(result, width=100, color=False, unicode=True):
         block("Acknowledgments", "; ".join(f"{k} {v}" for k, v in ack["entries"].items()) + f"; file {digest[:8]}…{digest[-8:]}")
         for entry in ack["dispositions"]:
             block("", "; ".join(clean(entry[k]) for k in ("disposition", "code", "line", "registration")) + "; " + clean(entry["path"].replace("\\", "/").rsplit("/", 1)[-1]), indent=len("Acknowledgments")+2)
+
+
+def text_report(result, width=100, color=False, unicode=True):
+    s, cov, sel = result["summary"], result["coverage"], result["selection"]
+    partial = result["status"] == "partial"
+    act = s["activity"]
+    units = price_units([s])
+    keys = list(result["groups"][0]["group"]) if result["groups"] else ["group"]
+    repos = {g["group"]["repo"] for g in result["groups"] if "repo" in g["group"]} | set(sel["repos"])
+    names = short_names(repos)
+    single = len(units) == 1
+    quotes = lambda row: {q["unit"]: q for q in row["list_estimates"]}
+    whole = Decimal(quotes(s)[units[0]]["known_max"]) if single else 0
+    biggest = max((Decimal(q["known_max"]) for g in result["groups"] for q in g["list_estimates"]), default=0) if single else 0
+    additive = result["group_activity_totals_are_additive"]
+    lower_bound = False
+
+    def cells(row, total=False):
+        nonlocal lower_bound
+        values = metric_cells(row, partial, units)
+        values[1] += "*" if total and not additive else ""
+        found = quotes(row)
+        lower_bound |= any(not q["complete_for_selection"] for q in found.values())
+        if single:
+            q = found.get(units[0])
+            values += ["  100%" if total and whole else share(Decimal(q["known_max"]) if q else None, whole, biggest, unicode),
+                       span(q["per_agent_hour_min"], q["per_agent_hour_max"]) if q and not partial else UNKNOWN]
+        return values
+
+    def sort_key(row):
+        found = quotes(row)
+        return tuple(-Decimal(found[u]["known_max"]) if u in found else Decimal(1) for u in units) + (bool(row["unpriced_events"]), -row["events"], tuple(clean(v) for v in row["group"].values()))
+
+    rows = [[clean(UNKNOWN if not isinstance(v, str) else names.get(v, v) if k == "repo" else v) for k, v in g["group"].items()] + cells(g)
+            for g in sorted(result["groups"], key=sort_key)]
+    total = ["Total"] + [""] * (len(keys)-1) + cells(s, True)
+    head = [{"repo": "Repository"}.get(k, k.title()) for k in keys] + ["Events", "Agent-h", "Input", "Output"] + ["List " + UNITS.get(u, clean(u)) for u in units]
+    head += [] if units else ["List estimate"]
+    head += ["Share", UNITS.get(units[0], clean(units[0])) + "/agent-h"] if single else []
+    kinds = ["name"] * len(keys) + ["number"] * 4 + ["money"] * max(1, len(units)) + (["share", "number"] if single else [])
+    out = [style("Workflow audit", "1", color), ""]
+
+    block = blocks(out, width, color, unicode)
+
+    since, until = when(sel["since_utc"]), when(sel["until_exclusive_utc"])
+    block("Window", f"{since} → {until}" if since and until else f"since {since}" if since else f"until {until}" if until else "all history")
+    filters = [f"{k.rstrip('s')} {', '.join(clean(names.get(v, v) if k == 'repos' else v) for v in sel[k])}"
+               for k in ("repos", "providers", "roles", "agents", "models") if sel.get(k)]
+    filters += ["label " + clean(sel["label"])] if sel.get("label") else []
+    filters += ["including descendants"] if sel.get("include_descendants") else []
+    block("Filters", "; ".join(filters))
+    block("Status", status_text(result["status"]), "1;31" if partial else "33" if result["status"] != "ready" else "1;32")
+    ack = cov.get("acknowledgments")
+    matched = ack["entries"]["matched"] if ack else 0
+    if matched:
+        block("", f"Source issues acknowledged: {matched}; unknown usage may be missing." + ("" if partial else " Released totals use unchanged recorded amounts."), "33")
+    out += [""] + table(head, rows, [k not in ("name", "share") for k in kinds], width, total, color, kinds, unicode) + [""]
+    for on, note in ((not additive, "* Agents work across groups, so the total is not the column's sum."), (lower_bound, "+ At least: part of this row's usage is unpriced or unknown.")):
+        if on:
+            prose(out, note, width, color, unicode)
+    if not additive or lower_bound:
+        out.append("")
+    report_footer(result, block)
+    out += ["", "Exact values and provenance: --format json"]
+    text = "\n".join(out) + "\n"
+    return text if unicode else ascii_text(text)
+
+
+def price_units(rows):
+    return sorted({q["unit"] for row in rows for q in row["list_estimates"]},
+                  key=lambda u: (u not in UNITS, list(UNITS).index(u) if u in UNITS else u))
+
+
+def metric_cells(row, partial, units):
+    t = row["known_token_subtotals"] if partial else row["tokens"]
+    values = [count(row["events"]), hours(row["activity"]["known_agent_hours" if partial else "agent_hours"]), tokens(t["input_total"]), tokens(t["output_total"])]
+    found = {q["unit"]: q for q in row["list_estimates"]}
+    for unit in units or [None]:
+        q = found.get(unit)
+        values.append(span(q["known_min"], q["known_max"]) + ("+" if not q["complete_for_selection"] else "") if q else
+                      "unpriced" if row["unpriced_events"] and not found else "0" if row["zero_usage_events"] and not found else UNKNOWN)
+    return values
+
+
+def text_series(result, width=100, color=False, unicode=True):
+    periods, cov = result["periods"], result["coverage"]
+    groups = [g for period in periods for g in period.get("groups", [])]
+    keys = list(groups[0]["group"]) if groups else []
+    names = short_names(g["group"].get("repo") for g in groups)
+    units = price_units([p["summary"] for p in periods] + groups)
+    head = ["Period", "Status"] + [{"repo": "Repository"}.get(k, k.title()) for k in keys] + ["Events", "Agent-h", "Input", "Output"]
+    head += ["List " + UNITS.get(u, clean(u)) for u in units] or ["List estimate"]
+    kinds = ["period", "status"] + ["name"] * len(keys) + ["number"] * 4 + ["money"] * max(1, len(units))
+    rows = []
+    for period in periods:
+        start = datetime.fromisoformat(period["start_local"]).strftime("%a %b %d" + (" %H:%M" if result["every"].endswith(("h", "min")) else ""))
+        status = status_text(period["status"], short=True)
+        status += " (ack)" if period.get("acknowledgments", {}).get("entries", {}).get("matched") else ""
+        for i, row in enumerate(period.get("groups", []) or [period["summary"]]):
+            labels = [names.get(v, v) if k == "repo" and isinstance(v, str) else UNKNOWN if v is None else v for k in keys for v in [row.get("group", {}).get(k)]]
+            rows.append(([start + ("*" if period["clipped"] else "") if i == 0 else "", status] + labels + metric_cells(row, period["status"] == "partial", units)))
+    out = [style("Workflow audit by " + clean(result["every"]), "1", color), ""]
+    block = blocks(out, width, color, unicode)
+    block("Range", f"{when(result['since_utc'])} → {when(result['until_exclusive_utc'])}")
+    block("Zone", result["tz"])
+    out += [""] + table(head, rows, [k in ("number", "money") for k in kinds], width, color=color, kinds=kinds, unicode=unicode) + [""]
+    notes = [(any(p["status"] == "partial" for p in periods), "Partial periods show known subtotals."),
+             (any(p["clipped"] for p in periods), "* Clipped to the range."),
+             (any("(ack)" in r[1] for r in rows), "(ack) Source issues acknowledged in the period; unknown usage may be missing."),
+             (any(c.endswith("+") for r in rows for c in r[2+len(keys)+4:]), "+ At least: part of this row's usage is unpriced or unknown.")]
+    for on, note in notes:
+        if on:
+            prose(out, note, width, color, unicode)
+    block("Prices", f"list-price equivalents as of {result['price_basis']['as_of'] or UNKNOWN}; not billing; registered sources only")
+    ack = cov.get("acknowledgments")
+    if ack and ack["entries"]["matched"]:
+        block("", f"Source issues acknowledged: {ack['entries']['matched']}; unknown usage may be missing." + (" Released totals use unchanged recorded amounts." if any(p["status"] != "partial" for p in periods) else ""), "33")
+    if cov["omitted"]["aggregate_crosses_boundary"] or any(p["omitted"]["aggregate_crosses_boundary"] for p in periods):
+        block("Notes", "Crossing aggregates are withheld from tokens and prices, never prorated; agent-hours stay blank unless they carry their own activity evidence.")
+    rotation = cov.get("rotated_sources", {})
+    block("Issues", "; ".join(counted(rotation.get(k, 0), word) for k, word in (("attribution_mismatches", "retained attribution mismatches"), ("adapter_version_mismatches", "retained adapter-version mismatches"), ("unverified_receipts", "retained unverified receipts")) if rotation.get(k)), "33")
+    history_footer(cov, block)
+    out += ["For totals over the range: report with the same --since and --until.", "Exact values and provenance: --format json"]
+    text = "\n".join(out) + "\n"
+    return text if unicode else ascii_text(text)
+
+
+def text_compare(result, width=100, color=False, unicode=True):
+    sides = [result[k] for k in ("before", "after")]
+    summaries = [side["summary"] for side in sides]
+    units = price_units(summaries)
+    out = [style("Period comparison", "1", color), ""]
+    block = blocks(out, width, color, unicode)
+    for label, side in zip(("Before", "After"), sides):
+        sel = side["selection"]
+        block(label, f"{when(sel['since_utc'])} → {when(sel['until_exclusive_utc'])}")
+        block("Status", status_text(side["status"]), "1;31" if side["status"] == "partial" else "1;32" if side["status"] == "ready" else "33")
+    metrics = [("Events", [s["events"] for s in summaries], count), ("Agent-hours", [s["activity"]["agent_hours"] for s in summaries], hours)]
+    metrics += [(label, [s["tokens"][key] for s in summaries], tokens) for label, key in (("Input", "input_total"), ("Output", "output_total"))]
+    for unit in units:
+        quotes = [next((q for q in s["list_estimates"] if q["unit"] == unit), {}) for s in summaries]
+        for rate in (False, True) if len(units) == 1 else (False,):
+            lo, hi = ("per_agent_hour_min", "per_agent_hour_max") if rate else ("known_min", "known_max")
+            values = [q.get(lo, 0 if not rate and s["zero_usage_events"] and not s["unpriced_events"] else None) if side["status"] != "partial" else None for q, side, s in zip(quotes, sides, summaries)]
+            cells = [span(v, q.get(hi, v)) + ("+" if q and not rate and not q.get("complete_for_selection") else "") if v is not None else UNKNOWN for v, q in zip(values, quotes)]
+            metrics.append(((UNITS.get(unit, clean(unit)) + "/agent-h") if rate else "List " + UNITS.get(unit, clean(unit)), values, cells))
+    rows = []
+    for label, values, fmt in metrics:
+        a, b = [Decimal(str(v)) if v is not None else None for v in values]
+        change = number((b / a - 1) * 100, 1, "0", "") if a and b is not None else UNKNOWN
+        rows.append([label] + ([fmt(v) if v is not None else UNKNOWN for v in values] if callable(fmt) else fmt) + [change])
+    out += [""] + table(["Metric", "Before", "After", "Change (%)"], rows, [False, True, True, True], width, color=color, kinds=["metric", "number", "number", "number"], unicode=unicode) + [""]
+    prose(out, result["interpretation"], width, color, unicode, "")
+    if any(c.endswith("+") for row in rows for c in row[1:3]):
+        prose(out, "+ At least: part of this row's usage is unpriced or unknown.", width, color, unicode)
+    for label, side in zip(("Before", "After"), sides):
+        out += ["", style(label, "1", color)]
+        block = blocks(out, width, color, unicode)
+        # Preserve the group facts in today's Markdown without adding another table.
+        names = short_names(g["group"].get("repo") for g in side["groups"])
+        for g in side["groups"]:
+            group = "; ".join(f"{k}={UNKNOWN if v is None else names.get(v, v) if k == 'repo' else v}" for k, v in g["group"].items())
+            values = metric_cells(g, side["status"] == "partial", units)
+            block("Group", group + "; " + "; ".join(f"{k} {v}" for k, v in zip(["Events", "Agent-h", "Input", "Output"] + ["List " + UNITS.get(u, u) for u in units or ["estimate"]], values)))
+            for q in g["list_estimates"]:
+                block("Rate", UNITS.get(q["unit"], q["unit"]) + "/agent-h " + span(q["per_agent_hour_min"], q["per_agent_hour_max"]))
+        report_footer(side, block)
+        block("Notes", "Group activity totals additive: " + ("yes" if side["group_activity_totals_are_additive"] else "no"))
     out += ["", "Exact values and provenance: --format json"]
     text = "\n".join(out) + "\n"
     return text if unicode else ascii_text(text)
