@@ -6,12 +6,14 @@ from pathlib import Path
 import argparse
 import json
 import os
+import shutil
 import sys
 
 from .adapters import ingest, local_path, validate_config
 from .acknowledgments import parse_acknowledgments
 from .labels import read_labels
 from .model import timestamp
+from .present import text_report
 from .query import Selection, compare_periods, report, series
 from .store import Store
 
@@ -210,7 +212,8 @@ def main(argv: list[str] | None = None) -> int:
         sub.add_argument("--activity", choices=("buckets", "observed"), default="buckets")
         sub.add_argument("--bucket-seconds", type=int, default=600)
         sub.add_argument("--prices", type=Path, help="Explicit revaluation using another dated price book")
-        sub.add_argument("--format", choices=("json", "markdown"), default="json")
+        sub.add_argument("--format", choices=("json", "markdown", "text", "auto") if command == "report" else ("json", "markdown"),
+                         default="auto" if command == "report" else "json")
         sub.add_argument("--output", type=Path)
         if command in ("report", "series"):
             sub.add_argument("--acknowledgments", type=Path, help="Explicit source-issue acknowledgments file")
@@ -264,10 +267,19 @@ def main(argv: list[str] | None = None) -> int:
                 before = replace(sel, since=timestamp(args.before_start), until=timestamp(args.before_end))
                 after = replace(sel, since=timestamp(args.after_start), until=timestamp(args.after_end))
                 result = compare_periods(store, before, after, prices)
-        text = markdown(result) if getattr(args, "format", "json") == "markdown" else json.dumps(result, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
         output = getattr(args, "output", None)
+        fmt = getattr(args, "format", "json")
+        terminal = sys.stdout.isatty() and not output
+        if fmt == "auto":
+            fmt = "text" if terminal else "json"
+        if fmt == "text":
+            color = terminal and not os.environ.get("NO_COLOR") and os.environ.get("TERM") != "dumb"
+            unicode = bool(output) or (sys.stdout.encoding or "").lower().replace("-", "").replace("_", "") == "utf8"
+            text = text_report(result, shutil.get_terminal_size(fallback=(100, 24)).columns, color, unicode)
+        else:
+            text = markdown(result) if fmt == "markdown" else json.dumps(result, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
         if output:
-            output.write_text(text)
+            output.write_text(text, encoding="utf-8" if args.command == "report" else None)
         else:
             sys.stdout.write(text)
         return 0

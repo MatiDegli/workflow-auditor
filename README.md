@@ -24,7 +24,7 @@ one ledger. You can then see what each workflow costs and how intensely it runs,
 - **Reports and series.**
   - Group by repository, provider, model, role, agent or your own task labels.
   - Split any report into hours, days or weeks.
-  - Output is JSON or Markdown.
+  - Reports offer terminal text, JSON or Markdown.
 - **Coverage you can check.** Missing folders, unreadable lines and conflicting copies change the
   report's status instead of silently shrinking the totals.
 - **Standard library only.** Python 3.11 or later, nothing to install.
@@ -80,6 +80,15 @@ Run these from the repository root, since the example's roots are relative to it
 read-only. It exits 0 when every check passes and no conflict is recorded, 1 when a check fails or
 the snapshot holds conflicts, and 2 when it could not check, naming the fixture file, case and key.
 Use the same script with your own fixtures to guard an accounting history against regressions.
+
+## Output formats
+
+`report` shows text on a terminal and JSON when piped or written with `--output`.
+Choose explicitly with `--format text`, `json`, `markdown` or `auto` (the default).
+`NO_COLOR=1` disables terminal color. Files use UTF-8 and contain no color codes.
+Exact values and provenance live in JSON; use `--group-by` and filters such as
+`--repo example-app` or `--provider anthropic` for detail. `series` and `compare` keep JSON by
+default and also accept `--format markdown`.
 
 ## Importing your own logs
 

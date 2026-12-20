@@ -1,0 +1,227 @@
+"""Pure terminal presentation helpers; amounts retain their original price units."""
+from datetime import datetime
+from decimal import Decimal, ROUND_HALF_UP
+import re
+import textwrap
+
+CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]")
+UNITS = {"USD_list": "USD", "OpenAI_credits_list_estimate": "credits"}
+UNKNOWN = "—"
+
+
+def clean(value):
+    return CONTROL.sub("?", str(value))
+
+
+def ascii_text(value):
+    for source, target in (("─", "-"), ("…", "..."), ("→", "->"), ("—", "-"), ("–", "-")):
+        value = value.replace(source, target)
+    return re.sub("[█▏▎▍▌▋▊▉]", "#", value).encode("ascii", "replace").decode("ascii")
+
+
+def count(value):
+    return f"{value:,}"
+
+
+def tokens(value):
+    if value is None:
+        return UNKNOWN
+    for size, suffix, places in ((10**9, "B", 2), (10**6, "M", 1), (1000, "K", 1)):
+        if value >= size:
+            return f"{value / size:.{places}f}{suffix}"
+    return str(value)
+
+
+def number(value, places, threshold, small):
+    if value is None:
+        return UNKNOWN
+    value = Decimal(str(value))
+    rounded = value.quantize(Decimal(1).scaleb(-places), rounding=ROUND_HALF_UP)
+    return small if 0 < value < Decimal(threshold) else f"{rounded:,.{places}f}"
+
+
+def hours(value):
+    return number(value, 1, "0.05", "<0.1")
+
+
+def money(value):
+    return number(value, 2, "0.005", "<0.01")
+
+
+def span(low, high):
+    a, b = money(low), money(high)
+    equal = low is not None and high is not None and Decimal(str(low)).quantize(Decimal(".01"), rounding=ROUND_HALF_UP) == Decimal(str(high)).quantize(Decimal(".01"), rounding=ROUND_HALF_UP)
+    return b if equal or a == b else f"{a}–{b}"
+
+
+def share(value, whole, biggest):
+    if value is None or not whole:
+        return UNKNOWN
+    pct = value / whole * 100
+    label = "<0.1%" if 0 < pct < Decimal("0.05") else f"{pct.quantize(Decimal('.1'), rounding=ROUND_HALF_UP):.1f}%"
+    blocks = min(64, int(value / biggest * 64)) if biggest else 0
+    bar = "█" * (blocks // 8) + ("", "▏", "▎", "▍", "▌", "▋", "▊", "▉")[blocks % 8]
+    return f"{label:>6} {bar:<8}"
+
+
+def short_names(values):
+    # Non-path names (including configured aliases with slashes) stay as supplied.
+    parts = {v: v.replace("\\", "/").strip("/").split("/") if v.startswith(("/", "\\")) or re.match(r"^[A-Za-z]:[\\/]", v) else [v]
+             for v in values}
+    depths = dict.fromkeys(parts, 1)
+    while True:
+        shown = {v: "/".join(p[-depths[v]:]) for v, p in parts.items()}
+        clashes = [v for v in parts if list(shown.values()).count(shown[v]) > 1 and depths[v] < len(parts[v])]
+        if not clashes:
+            return shown
+        for v in clashes:
+            depths[v] += 1
+
+
+def style(value, code, color):
+    return f"\033[{code}m{value}\033[0m" if color and code and value else value
+
+
+def table(head, rows, right, width, total=None, color=False, kinds=None):
+    kinds = kinds or ["name" if not r else "number" for r in right]
+    body = rows + ([total] if total else [])
+    marked = [r and any(row[i].endswith(("*", "+")) for row in body) for i, r in enumerate(right)]
+    grid = [[c + " " if marked[i] and not c.endswith(("*", "+")) else c for i, c in enumerate(row)]
+            for row in [head] + body]
+    widths = [max(len(row[i]) for row in grid) for i in range(len(head))]
+    excess = sum(widths) + 2 * (len(head) - 1) - width
+    for i, kind in enumerate(kinds):
+        cut = min(max(excess, 0), max(widths[i] - 8, 0)) if kind == "name" else 0
+        widths[i] -= cut; excess -= cut
+    lines = []
+    for n, row in enumerate(grid):
+        cells = []
+        for i, (c, w, r, kind) in enumerate(zip(row, widths, right, kinds)):
+            c = c if len(c) <= w else c[:w-1] + "…"
+            c = c.rjust(w) if r else c.ljust(w)
+            if i == len(row)-1:
+                c = c.rstrip()
+            code = "1" if n == 0 or total is not None and n == len(grid)-1 else {"name": "34", "money": "32"}.get(kind, "")
+            if total is not None and n == len(grid)-1 and kind == "money":
+                code = "1;32"
+            c = style(c, code, color) if code else c
+            if color and kind == "share":
+                c = re.sub(r"[█▏▎▍▌▋▊▉]+", lambda m: style(m[0], "35", True), c)
+            if color and r:
+                c = re.sub(r"[*+]", lambda m: style(m[0], "1;33", True), c)
+            cells.append(c)
+        if total is not None and n == len(grid)-1:
+            lines.append(style("─" * (sum(widths) + 2 * (len(head)-1)), "2", color))
+        lines.append("  ".join(cells).rstrip())
+    return lines
+
+
+def text_report(result, width=100, color=False, unicode=True):
+    s, cov, sel = result["summary"], result["coverage"], result["selection"]
+    partial = result["status"] == "partial"
+    act = s["activity"]
+    units = sorted({q["unit"] for q in s["list_estimates"]}, key=lambda u: (u not in UNITS, list(UNITS).index(u) if u in UNITS else u))
+    keys = list(result["groups"][0]["group"]) if result["groups"] else ["repo"]
+    repos = {g["group"]["repo"] for g in result["groups"] if "repo" in g["group"]} | set(sel["repos"])
+    names = short_names(repos)
+    single = len(units) == 1
+    quotes = lambda row: {q["unit"]: q for q in row["list_estimates"]}
+    whole = Decimal(quotes(s)[units[0]]["known_max"]) if single else 0
+    biggest = max((Decimal(q["known_max"]) for g in result["groups"] for q in g["list_estimates"]), default=0) if single else 0
+    additive = result["group_activity_totals_are_additive"]
+    lower_bound = False
+
+    def cells(row, total=False):
+        nonlocal lower_bound
+        t = row["known_token_subtotals"] if partial else row["tokens"]
+        h = row["activity"]["known_agent_hours" if partial else "agent_hours"]
+        values = [count(row["events"]), hours(h) + ("*" if total and not additive else ""), tokens(t["input_total"]), tokens(t["output_total"])]
+        found = quotes(row)
+        if not units:
+            values.append("unpriced" if row["unpriced_events"] else "0" if row["zero_usage_events"] else UNKNOWN)
+        for unit in units:
+            q = found.get(unit)
+            incomplete = q is not None and not q["complete_for_selection"]
+            lower_bound |= incomplete
+            values.append(span(q["known_min"], q["known_max"]) + ("+" if incomplete else "") if q else
+                          "unpriced" if row["unpriced_events"] and not found else "0" if row["zero_usage_events"] and not found else UNKNOWN)
+        if single:
+            q = found.get(units[0])
+            values += ["  100%" if total else share(Decimal(q["known_max"]) if q else None, whole, biggest),
+                       span(q["per_agent_hour_min"], q["per_agent_hour_max"]) if q and not partial else UNKNOWN]
+        return values
+
+    def sort_key(row):
+        found = quotes(row)
+        return tuple(-Decimal(found[u]["known_max"]) if u in found else Decimal(1) for u in units) + (bool(row["unpriced_events"]), -row["events"], tuple(clean(v) for v in row["group"].values()))
+
+    rows = [[clean(names.get(v, v) if k == "repo" else UNKNOWN if v is None else v) for k, v in g["group"].items()] + cells(g)
+            for g in sorted(result["groups"], key=sort_key)]
+    total = ["Total"] + [""] * (len(keys)-1) + cells(s, True)
+    head = [{"repo": "Repository"}.get(k, k.title()) for k in keys] + ["Events", "Agent-h", "Input", "Output"] + ["List " + UNITS.get(u, clean(u)) for u in units]
+    head += [] if units else ["List estimate"]
+    head += ["Share", UNITS.get(units[0], clean(units[0])) + "/agent-h"] if single else []
+    kinds = ["name"] * len(keys) + ["number"] * 4 + ["money"] * max(1, len(units)) + (["share", "number"] if single else [])
+    out = [style("Workflow audit", "1", color), ""]
+
+    def block(label, value, code=""):
+        if value:
+            indent = max(12, len(label)+2)
+            lines = textwrap.wrap(clean(value), max(1, width-indent), break_long_words=False, break_on_hyphens=False) or [""]
+            out.extend(style(f"{label:<{indent-1}}", "2", color) + " " + style(lines[0], code, color) if i == 0 else " " * indent + style(line, code, color)
+                       for i, line in enumerate(lines))
+
+    def when(value):
+        return datetime.fromisoformat(value).strftime("%a %b %d %Y %H:%M UTC") if value else None
+
+    since, until = when(sel["since_utc"]), when(sel["until_exclusive_utc"])
+    block("Window", f"{since} → {until}" if since and until else f"since {since}" if since else f"until {until}" if until else "all history")
+    filters = [f"{k.rstrip('s')} {', '.join(clean(names.get(v, v) if k == 'repos' else v) for v in sel[k])}"
+               for k in ("repos", "providers", "roles", "agents", "models") if sel.get(k)]
+    filters += ["label " + clean(sel["label"])] if sel.get("label") else []
+    filters += ["including descendants"] if sel.get("include_descendants") else []
+    block("Filters", "; ".join(filters))
+    block("Status", {"partial": "partial: complete totals withheld, known subtotals shown", "ready_with_missing_metrics": "ready, some metrics missing"}.get(result["status"], result["status"]), "1;31" if partial else "33" if result["status"] != "ready" else "1;32")
+    ack = cov.get("acknowledgments")
+    matched = ack["entries"]["matched"] if ack else 0
+    if matched:
+        block("", f"Source issues acknowledged: {matched}; unknown usage may be missing." + ("" if partial else " Released totals use unchanged recorded amounts."), "33")
+    out += [""] + table(head, rows, [k not in ("name", "share") for k in kinds], width, total, color, kinds) + [""]
+    for on, note in ((not additive, "* Agents work across groups, so the total is not the column's sum."), (lower_bound, "+ At least: part of this row's usage is unpriced or unknown.")):
+        if on:
+            out.extend(style(line[0], "1;33", color) + style(line[1:], "2", color) if line.startswith(("*", "+")) else style(line, "2", color)
+                       for line in textwrap.wrap(note, max(8, width)))
+    activity = f"{hours(act['agent_hours'])} agent-hours over {hours(act['project_active_hours'])} h of activity; {hours(act['parallelism'])} agents at once on average" if act["agent_hours"] is not None else f"{hours(act['known_agent_hours'])} known agent-hours; the total is withheld"
+    block("Activity", activity + "; method " + act["method"])
+    block("Prices", f"list-price equivalents as of {result['price_basis']['as_of'] or UNKNOWN}; not billing; registered sources only")
+    omitted = cov["omitted"]
+    words = {"outside_window": "events outside the window", "filters": "filtered out", "unknown_time": "with unknown time", "aggregate_crosses_boundary": "crossing aggregates withheld"}
+    block("Not counted", "; ".join(f"{count(v)} {words.get(k, k)}" for k, v in omitted.items() if v))
+    issues = [(s["unpriced_events"], "unpriced events (tokens kept)"), (len(act["agents_or_aggregates_missing_activity"]), "agents or aggregates without activity evidence"), (cov["unavailable_primary_sources"], "unavailable primary sources"),
+              (len(cov["source_issues"]), "source issues" + (f" ({matched} acknowledged)" if matched else "")), (len(cov["conflicts"]), "conflicts"), (len(cov["speed_geo_mismatches"]), "copies disagreeing on speed or geo (unpriced)")]
+    rotation = cov.get("rotated_sources", {})
+    issues += [(rotation.get(k, 0), word) for k, word in (("attribution_mismatches", "retained attribution mismatches"), ("adapter_version_mismatches", "retained adapter-version mismatches"), ("unverified_receipts", "retained unverified receipts"))]
+    issue_text = "; ".join(f"{count(n)} {word}" for n, word in issues if n)
+    block("Issues", issue_text or "none", "33" if issue_text else "")
+    notes = [(s["zero_usage_events"], "zero-usage events priced at 0"), (cov["copied_responses_reattributed"], "copied responses reattributed")]
+    block("Notes", "; ".join(f"{count(n)} {word}" for n, word in notes if n))
+    labels = cov.get("labels")
+    if labels:
+        block("Notes", f"Labels: {count(labels['unlabeled_events'])} unlabeled events; {count(labels['overlapping_events'])} matched more than one label")
+    if omitted["aggregate_crosses_boundary"]:
+        block("Notes", "Crossing aggregates are withheld from tokens and prices, never prorated; agent-hours stay blank unless they carry their own activity evidence.")
+    if rotation.get("files"):
+        block("Notes", f"Retained rotation: {count(rotation['files'])} files ({count(rotation['primary_files'])} primary); {count(rotation['observations'])} stored observations before deduplication")
+    excluded, inactive = cov.get("retained_history_excluded", []), cov.get("inactive_registrations", [])
+    if excluded:
+        block("Notes", f"Membership exclusions: {count(len(excluded))} captured files; {count(sum(x['observations'] for x in excluded))} stored observations excluded from active totals")
+    if inactive:
+        block("Notes", f"Inactive registrations: {count(len(inactive))}; {count(sum(x['captured_files'] for x in inactive))} captured files; {count(sum(x['observations'] for x in inactive))} stored observations excluded from active totals")
+    if ack:
+        digest = clean(ack["file_sha256"])
+        block("Acknowledgments", "; ".join(f"{k} {v}" for k, v in ack["entries"].items()) + f"; file {digest[:8]}…{digest[-8:]}")
+        for entry in ack["dispositions"]:
+            block("", "; ".join(clean(entry[k]) for k in ("disposition", "code", "line", "registration")) + "; " + clean(entry["path"].replace("\\", "/").rsplit("/", 1)[-1]))
+    out += ["", "Exact values and provenance: --format json"]
+    text = "\n".join(out) + "\n"
+    return text if unicode else ascii_text(text)
