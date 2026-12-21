@@ -103,6 +103,24 @@ bound. Shares and percentiles bound the true values only when `complete` is true
 are computed from known amounts. `runs` takes no acknowledgments file, so its status is that of
 `report` without one.
 
+### Context size per request
+
+`context` gives the input size of the requests of a selection, per provider and model: the p50,
+p90 and p99, the maximum, and how many requests are above a threshold (`--threshold N` tokens,
+default 200000). Per price unit it also gives the known list estimate of the requests above the
+threshold and its share of the selection's total. It takes the selection options and `--prices`
+of `runs`, without `--group-by`, and writes JSON or Markdown only.
+
+    python3 audit.py context --db accounting.sqlite --since 2026-10-20T00:00:00Z --format markdown
+
+A request is a point event with a known input size, above the threshold when its input size is
+greater than the threshold; what one event is depends on the adapter (see Adapters). Selected
+aggregates and point events of unknown input size are left out of the sizes and counted under
+`excluded`. Amounts are known list estimates, not billing, kept apart per price unit. The shares
+bound the true values only when `complete` is true, which asks for a status other than `partial`,
+no unpriced event, no aggregate crossing the selection boundary and nothing under `excluded`;
+otherwise they are lower bounds computed from known amounts.
+
 ## Importing your own logs
 
 ```bash

@@ -537,6 +537,83 @@ def _run_ranking(store: Store, selection: Selection, price_book: dict | None, to
             "rankings": rankings, "interpretation": RUNS_INTERPRETATION}
 
 
+CONTEXT_INTERPRETATION = ("A request is a selected point event with a known input size; aggregates and point events "
+                          "of unknown input size are excluded and counted.",
+                          "A request is above the threshold when its input size is greater than the threshold.",
+                          "Amounts are known list estimates, not invoices.",
+                          "When complete is false the amounts above the threshold are known amounts only: "
+                          "the shares are lower bounds of what is known, not bounds of the truth.")
+
+
+def context_sizes(store: Store, selection: Selection, price_book: dict | None = None,
+                  threshold: int = 200000) -> dict:
+    if type(threshold) is not int or threshold < 0:
+        raise ValueError("--threshold must be a non-negative integer of tokens")
+    with store.read_snapshot():
+        return _context_sizes(store, selection, price_book, threshold)
+
+
+def _context_sizes(store: Store, selection: Selection, price_book: dict | None, threshold: int) -> dict:
+    loaded = _load(store)
+    book = price_book if price_book is not None else loaded.config.get("prices", {})
+    crossers = []
+    selected, omitted, tree_issues = select(loaded.events, selection, None, crossers=crossers)
+    view = _view(loaded, replace(selection, group_by=()), book, selected, omitted, tree_issues,
+                 revalued=price_book is not None, crossers=crossers)
+    # A run held back as an aggregate beside its detailed requests is in none of the view's amounts, so in none here.
+    overlaps = {tuple(x) for x in view["coverage"]["aggregate_detail_overlaps"]}
+    kept = [e for e in selected if (e.provider, e.run, e.model) not in overlaps]
+    points = [e for e in kept if e.time_kind == "point"]
+    requests = [e for e in points if e.tokens.input_total is not None]
+    left_out = {"aggregate_events": len(kept) - len(points), "unknown_input_events": len(points) - len(requests)}
+    sizes: dict[tuple[str, str], list[int]] = defaultdict(list)
+    # (provider, model) and unit -> [known min, known max, above min, above max], summed as metrics sums its prices.
+    amounts: dict = defaultdict(lambda: defaultdict(lambda: [Decimal(0)] * 4))
+    above: dict[str, list[Decimal]] = defaultdict(lambda: [Decimal(0), Decimal(0)])  # Unit -> amounts above the threshold.
+    for e in requests:
+        sizes[(e.provider, e.model)].append(e.tokens.input_total)
+        quote = value(e, book)
+        if quote is None:
+            continue  # An event the book cannot price adds nothing.
+        unit, low, high = quote
+        group = amounts[(e.provider, e.model)][unit]
+        group[0], group[1] = group[0] + low, group[1] + high
+        if e.tokens.input_total > threshold:
+            group[2], group[3] = group[2] + low, group[3] + high
+            above[unit] = [above[unit][0] + low, above[unit][1] + high]
+
+    def percentile(values: list[int], p: int) -> int:
+        return sorted(values)[-(-p * len(values) // 100) - 1]
+
+    groups = []
+    for (provider, model), values in sizes.items():
+        over = sum(v > threshold for v in values)
+        groups.append({"provider": provider, "model": model, "requests": len(values),
+                       "percentiles": {f"p{p}": percentile(values, p) for p in (50, 90, 99)},
+                       "max": max(values),
+                       "above_threshold": {"requests": over, "share_of_requests": str(Decimal(over) / Decimal(len(values)))},
+                       "estimates": [{"unit": unit, "known_min": str(a[0]), "known_max": str(a[1]),
+                                      "above": {"known_min": str(a[2]), "known_max": str(a[3])}}
+                                     for unit, a in sorted(amounts[(provider, model)].items())]})
+    groups.sort(key=lambda g: (-g["above_threshold"]["requests"], -g["percentiles"]["p99"], g["provider"], g["model"]))
+    # Whether the known amounts are the whole selection, as in the runs ranking, and every kept event is a request.
+    complete = (view["status"] != "partial" and view["summary"]["unpriced_events"] == 0
+                and not view["coverage"]["omitted"]["aggregate_crosses_boundary"] and not any(left_out.values()))
+    totals = []
+    for quote in view["summary"]["list_estimates"]:
+        low, high = above[quote["unit"]]
+        total_min, total_max = Decimal(quote["known_min"]), Decimal(quote["known_max"])  # The report's own totals.
+        totals.append({"unit": quote["unit"], "total": {"known_min": quote["known_min"], "known_max": quote["known_max"]},
+                       "above": {"known_min": str(low), "known_max": str(high)},
+                       "share_min": str(low / total_max) if total_max else None,
+                       "share_max": str(min(Decimal(1), high / total_min)) if total_min else None,
+                       "complete": complete})
+    return {"schema": "workflow_auditor.context.v1", "status": view["status"], "selection": view["selection"],
+            "price_basis": view["price_basis"], "threshold": threshold, "requests": len(requests), "excluded": left_out,
+            "unpriced_events": view["summary"]["unpriced_events"], "omitted": view["coverage"]["omitted"],
+            "groups": groups, "totals": totals, "interpretation": list(CONTEXT_INTERPRETATION)}
+
+
 MAX_PERIODS = 10000
 
 

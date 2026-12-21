@@ -14,7 +14,7 @@ from .acknowledgments import parse_acknowledgments
 from .labels import read_labels
 from .model import timestamp
 from .present import text_compare, text_report, text_series
-from .query import UNPRICED_REASONS, Selection, compare_periods, report, run_ranking, series
+from .query import UNPRICED_REASONS, Selection, compare_periods, context_sizes, report, run_ranking, series
 from .store import Store
 
 UNPRICED_WORDS = {"model_not_in_price_book": "not in the price book", "missing_counter": "missing counter",
@@ -29,7 +29,7 @@ def load(path: Path) -> dict:
 
 
 def selection(args: argparse.Namespace) -> Selection:
-    groups = ("run",) if args.command == "runs" else () if args.command == "series" and args.group_by == "" else tuple(args.group_by.split(","))
+    groups = ("run",) if args.command == "runs" else () if args.command == "context" or args.command == "series" and args.group_by == "" else tuple(args.group_by.split(","))
     labels = read_labels(args.labels) if getattr(args, "labels", None) else None
     return Selection(timestamp(args.since), timestamp(args.until), tuple(args.repo or []), tuple(args.provider or []),
                      tuple(args.role or []), tuple(args.agent or []), tuple(args.model or []), args.descendants,
@@ -46,6 +46,15 @@ def acknowledgment_text(value) -> str:
 def markdown(result: dict) -> str:
     def display(value):
         return "unknown" if value is None else f"{Decimal(str(value)):.6f}"
+
+    def cell(value):
+        # Run, repo and model values come from logs: a pipe or a line break must not leave the cell.
+        return str(value).replace("\\", "\\\\").replace("|", "\\|").replace("\r", "&#13;").replace("\n", "&#10;")
+
+    def amount(low, high):
+        if low is not None and high is not None and Decimal(str(low)) == Decimal(str(high)):
+            return display(low)
+        return f"{display(low)}–{display(high)}"  # A null share shows as unknown.
 
     def costs(row, hourly=False):
         lo, hi = ("per_agent_hour_min", "per_agent_hour_max") if hourly else ("known_min", "known_max")
@@ -101,15 +110,6 @@ def markdown(result: dict) -> str:
         return ["- Models with unpriced events: " + "; ".join(names).replace("|", "\\|").replace("\r", "&#13;").replace("\n", "&#10;") + "."]
 
     if result.get("schema") == "workflow_auditor.runs.v1":
-        def cell(value):
-            # Run, repo and model values come from logs: a pipe or a line break must not leave the cell.
-            return str(value).replace("\\", "\\\\").replace("|", "\\|").replace("\r", "&#13;").replace("\n", "&#10;")
-
-        def amount(low, high):
-            if low is not None and high is not None and Decimal(str(low)) == Decimal(str(high)):
-                return display(low)
-            return f"{display(low)}–{display(high)}"  # A null share shows as unknown.
-
         lines = ["# Runs ranked by list estimate", "", f"Status: {result['status']}. Registered sources only; estimates are not billing.", "",
                  f"UTC window: [{result['selection']['since_utc']}, {result['selection']['until_exclusive_utc']}). Unbounded endpoints are null.", ""]
         for ranking in result["rankings"]:
@@ -131,6 +131,34 @@ def markdown(result: dict) -> str:
         if not result["rankings"]:
             lines += ["No priced run in this selection.", ""]
         return "\n".join(lines + [result["interpretation"]]) + "\n"
+    if result.get("schema") == "workflow_auditor.context.v1":
+        def count(n, thing):
+            return f"{n} {thing}{'' if n == 1 else 's'}"
+
+        left = result["excluded"]
+        lines = ["# Context size per request", "",
+                 f"Threshold: {result['threshold']} tokens; requests: {result['requests']}; above the threshold: "
+                 f"{sum(g['above_threshold']['requests'] for g in result['groups'])}; excluded: "
+                 f"{count(left['aggregate_events'], 'aggregate event')}, "
+                 f"{count(left['unknown_input_events'], 'event')} of unknown input size; "
+                 f"unpriced events: {result['unpriced_events']}.", ""]
+        for t in result["totals"]:
+            lines.append(f"- {cell(t['unit'])}: total {amount(t['total']['known_min'], t['total']['known_max'])}; "
+                         f"above the threshold: {amount(t['above']['known_min'], t['above']['known_max'])}; share "
+                         + ("unknown" if t["share_min"] is None and t["share_max"] is None else amount(t["share_min"], t["share_max"]))
+                         + ("; complete: yes." if t["complete"] else "; complete: no (known amounts only: lower bounds)."))
+        if result["totals"]:
+            lines.append("")
+        if not result["requests"]:
+            lines.append("No request with a known input size in this selection.")
+        else:
+            lines += ["| Provider | Model | Requests | p50 | p90 | p99 | Max | Above | Share above |",
+                      "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"]
+            for g in result["groups"]:
+                p = g["percentiles"]
+                lines.append(f"| {cell(g['provider'])} | {cell(g['model'])} | {g['requests']} | {p['p50']} | {p['p90']} | {p['p99']} | "
+                             f"{g['max']} | {g['above_threshold']['requests']} | {display(g['above_threshold']['share_of_requests'])} |")
+        return "\n".join(lines) + "\n"
     if result.get("schema") == "workflow_auditor.compare.v1":
         return "# Period comparison\n\n## Before\n\n" + markdown(result["before"]) + "\n## After\n\n" + markdown(result["after"]) + "\n" + result["interpretation"] + "\n"
     if result.get("schema") == "workflow_auditor.series.v1":
@@ -246,7 +274,7 @@ def main(argv: list[str] | None = None) -> int:
     imp.add_argument("--db", type=Path, required=True)
     init = commands.add_parser("init-config", help="Write an editable source configuration; does not import")
     init.add_argument("--output", type=Path, required=True)
-    for command in ("report", "compare", "series", "runs"):
+    for command in ("report", "compare", "series", "runs", "context"):
         sub = commands.add_parser(command)
         sub.add_argument("--db", type=Path, required=True)
         sub.add_argument("--since", help="Inclusive ISO timestamp, explicit UTC offset required")
@@ -254,14 +282,14 @@ def main(argv: list[str] | None = None) -> int:
         for option in ("repo", "provider", "role", "agent", "model"):
             sub.add_argument("--" + option, action="append")
         sub.add_argument("--descendants", action="store_true", help="Include known descendants of --agent")
-        if command != "runs":
+        if command not in ("runs", "context"):
             sub.add_argument("--group-by", default="" if command == "series" else "repo,provider,role",
                              help="Comma-separated: repo,provider,role,agent,model,client,run,label (label needs --labels)")
         sub.add_argument("--activity", choices=("buckets", "observed"), default="buckets")
         sub.add_argument("--bucket-seconds", type=int, default=600)
         sub.add_argument("--prices", type=Path, help="Explicit revaluation using another dated price book")
-        sub.add_argument("--format", choices=("json", "markdown") if command == "runs" else ("json", "markdown", "text", "auto"),
-                         default="json" if command == "runs" else "auto")
+        sub.add_argument("--format", choices=("json", "markdown") if command in ("runs", "context") else ("json", "markdown", "text", "auto"),
+                         default="json" if command in ("runs", "context") else "auto")
         sub.add_argument("--output", type=Path)
         if command in ("report", "series"):
             sub.add_argument("--acknowledgments", type=Path, help="Explicit source-issue acknowledgments file")
@@ -274,6 +302,9 @@ def main(argv: list[str] | None = None) -> int:
                              help="IANA zone name or fixed offset +HH:MM / -HH:MM; write a negative offset attached: --tz=-03:00")
         if command == "runs":
             sub.add_argument("--top", type=int, default=10, help="Runs listed in each ranking (default 10; 0 lists none)")
+        if command == "context":
+            sub.add_argument("--threshold", type=int, default=200000,
+                             help="A request is above the threshold when its input size is greater than this many tokens (default 200000)")
         if command == "compare":
             for option in ("before-start", "before-end", "after-start", "after-end"):
                 sub.add_argument("--" + option, required=True)
@@ -315,6 +346,8 @@ def main(argv: list[str] | None = None) -> int:
                 result = series(store, sel, args.every, args.tz, prices, acknowledgments=acknowledgments)
             elif args.command == "runs":
                 result = run_ranking(store, sel, prices, args.top)
+            elif args.command == "context":
+                result = context_sizes(store, sel, prices, args.threshold)
             else:
                 before = replace(sel, since=timestamp(args.before_start), until=timestamp(args.before_end))
                 after = replace(sel, since=timestamp(args.after_start), until=timestamp(args.after_end))
