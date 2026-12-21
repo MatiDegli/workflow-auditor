@@ -4,14 +4,18 @@ from pathlib import Path
 import json
 import os
 import re
+import shutil
+import subprocess
+import sys
+import tempfile
 import unittest
 
-from workflow_auditor.cli import initial_config
+from workflow_auditor.cli import initial_config, price_book_in_force
 from workflow_auditor.model import Event, Tokens, timestamp
 from workflow_auditor.query import value
 
 REPO = Path(__file__).resolve().parent.parent
-BOOK = REPO / 'prices-20261220.json'
+BOOK = price_book_in_force()
 PREVIOUS = REPO / 'prices-20261022.json'
 RATES = ('input', 'output', 'write_5m', 'write_1h', 'read')
 UNITS = {'claude-': 'USD_list', 'gpt-': 'OpenAI_credits_list_estimate'}
@@ -65,7 +69,7 @@ class PriceBookTests(unittest.TestCase):
     def test_init_config_registers_this_book(self):
         config, _, _ = initial_config()
         self.assertEqual(Path(config['price_book']), BOOK)
-        self.assertEqual(self.book['as_of'], '2026-12-20')
+        self.assertEqual(self.book['as_of'], '-'.join((BOOK.name[7:11], BOOK.name[11:13], BOOK.name[13:15])))
         self.assertTrue(self.book['source'].startswith('https://'))
 
     def test_every_model_has_a_unit_complete_rates_and_a_dated_source(self):
@@ -126,6 +130,101 @@ class PriceBookTests(unittest.TestCase):
         self.assertEqual(value(fast, self.book), ('USD_list', Decimal('96'), Decimal('96')))
         writes = event('gpt-6.3-astra', 'codex', Tokens(3000000, 1000000, 1000000, 1000000))
         self.assertEqual(value(writes, self.book), ('OpenAI_credits_list_estimate', Decimal('1410'), Decimal('1410')))
+
+
+class PointerTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+
+    def pointer(self, text, book='prices-20260101.json'):
+        (self.root / book).write_text('{}')
+        (self.root / 'PRICE_BOOK').write_text(text)
+
+    def test_pointer_is_one_line_naming_an_existing_book_dated_as_its_name(self):
+        text = (REPO / 'PRICE_BOOK').read_bytes().decode()
+        self.assertRegex(text, r'\Aprices-[0-9]{8}\.json\r?\n\Z')  # CRLF: a Windows checkout with autocrlf
+        self.assertEqual(price_book_in_force(), REPO / text.strip())
+        self.assertTrue(BOOK.is_file())
+        digits = BOOK.name[7:15]
+        self.assertEqual(load(BOOK)['as_of'], f'{digits[:4]}-{digits[4:6]}-{digits[6:]}')
+
+    def test_no_book_in_the_root_is_dated_later_than_the_pointer(self):
+        later = [p.name for p in REPO.glob('prices-*.json') if re.fullmatch(r'prices-[0-9]{8}\.json', p.name)
+                 and p.name > BOOK.name]
+        self.assertEqual(later, [])
+
+    def test_reader_returns_the_named_book(self):
+        self.pointer('prices-20260101.json\n')
+        self.assertEqual(price_book_in_force(self.root), self.root / 'prices-20260101.json')
+
+    def test_reader_accepts_the_line_ending_of_a_windows_checkout_and_no_other_carriage_return(self):
+        self.pointer('')
+        (self.root / 'PRICE_BOOK').write_bytes(b'prices-20260101.json\r\n')
+        self.assertEqual(price_book_in_force(self.root), self.root / 'prices-20260101.json')
+
+    def test_reader_refuses_a_bad_pointer_with_one_message(self):
+        message = 'is missing, is not a regular file, or is not one line naming a book'
+        for label, text in (('empty', ''), ('two crs', 'prices-20260101.json\r\r\n'), ('cr inside', 'prices-2026\r0101.json\n'), ('lone cr', 'prices-20260101.json\r'),
+                            ('too long', 'prices-20260101.json' + ' ' * 300 + '\n'), ('no newline', 'prices-20260101.json'), ('two lines', 'prices-20260101.json\nx\n'),
+                            ('trailing junk', 'prices-20260101.json \n'), ('blank second line', 'prices-20260101.json\n\n'),
+                            ('dotdot', '../prices-20260101.json\n'), ('directory', 'a/prices-20260101.json\n'),
+                            ('backslash', 'a\\prices-20260101.json\n'), ('short date', 'prices-2026.json\n'),
+                            ('suffix', 'prices-20260101.json.bak\n'), ('prefix', 'xprices-20260101.json\n'),
+                            ('non-ascii digits', 'prices-\u0662\u0660\u0662\u0666\u0660\u0661\u0660\u0661.json\n')):
+            with self.subTest(label):
+                self.pointer(text)
+                with self.assertRaises(ValueError) as caught:
+                    price_book_in_force(self.root)
+                self.assertIn(message, str(caught.exception))
+
+    def test_reader_refuses_a_missing_pointer_and_a_missing_book(self):
+        with self.assertRaisesRegex(ValueError, 'is missing, is not a regular file, or is not one line'):
+            price_book_in_force(self.root)
+        (self.root / 'PRICE_BOOK').write_text('prices-20260202.json\n')
+        with self.assertRaisesRegex(ValueError, 'names prices-20260202.json, which is missing or is not a regular file'):
+            price_book_in_force(self.root)
+
+    def test_reader_refuses_a_book_that_is_not_a_regular_file_and_names_the_directory(self):
+        (self.root / 'PRICE_BOOK').write_text('prices-20260303.json\n')
+        (self.root / 'prices-20260303.json').mkdir()
+        with self.assertRaisesRegex(ValueError, 'not a regular file') as caught:
+            price_book_in_force(self.root)
+        self.assertIn(str(self.root), str(caught.exception))
+        self.assertEqual(len(str(caught.exception).splitlines()), 1)
+
+    def test_reader_refuses_a_symlinked_book_and_a_symlinked_pointer(self):
+        real = self.root / 'real.json'
+        real.write_text('{}')
+        (self.root / 'PRICE_BOOK').write_text('prices-20260404.json\n')
+        try:
+            (self.root / 'prices-20260404.json').symlink_to(real)
+        except OSError:
+            self.skipTest('no symlinks here')
+        with self.assertRaisesRegex(ValueError, 'not a regular file'):
+            price_book_in_force(self.root)
+        other = self.root / 'other'
+        other.mkdir()
+        (other / 'prices-20260101.json').write_text('{}')
+        (other / 'target').write_text('prices-20260101.json\n')
+        (other / 'PRICE_BOOK').symlink_to(other / 'target')
+        with self.assertRaisesRegex(ValueError, 'is missing, is not a regular file'):
+            price_book_in_force(other)
+
+    def test_init_config_registers_the_book_the_pointer_names(self):
+        """Fault: the book's name is still written in code."""
+        copy = self.root / 'copy'
+        shutil.copytree(REPO / 'workflow_auditor', copy / 'workflow_auditor', ignore=shutil.ignore_patterns('__pycache__'))
+        shutil.copy(REPO / 'audit.py', copy / 'audit.py')
+        (copy / 'prices-20990101.json').write_text('{}')
+        (copy / 'PRICE_BOOK').write_text('prices-20990101.json\n')
+        out = copy / 'sources.json'
+        env = {**os.environ, 'HOME': str(self.root), 'USERPROFILE': str(self.root), 'CLAUDE_CONFIG_DIR': '', 'CODEX_HOME': ''}
+        done = subprocess.run([sys.executable, str(copy / 'audit.py'), 'init-config', '--output', str(out)],
+                              cwd=copy, env=env, capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(Path(json.loads(out.read_text())['price_book']).name, 'prices-20990101.json')
 
 
 if __name__ == '__main__':

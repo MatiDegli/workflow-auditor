@@ -6,6 +6,7 @@ from pathlib import Path
 import argparse
 import json
 import os
+import re
 import shutil
 import sys
 
@@ -284,6 +285,38 @@ def markdown(result: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
+PRICE_BOOK_NAME = re.compile(r"prices-[0-9]{8}\.json")
+
+
+def price_book_in_force(root: Path | None = None) -> Path:
+    """The price book `PRICE_BOOK` names, in the package's parent directory, beside the package
+    (`root` is a test seam).
+
+    The pointer is input: at most 256 bytes of a regular file that is not a symlink, read without newline
+    translation. Its single line, ended by LF or by the CRLF a Windows checkout may write, is matched in full
+    against the name pattern before any book is opened."""
+    root = Path(__file__).resolve().parent.parent if root is None else root
+    pointer = root / "PRICE_BOOK"
+    data = b""
+    try:
+        if pointer.is_file() and not pointer.is_symlink():
+            with open(pointer, "rb") as handle:
+                data = handle.read(256)
+    except OSError:
+        data = b""
+    try:
+        name = data[:-2 if data.endswith(b"\r\n") else -1].decode("ascii") if data.endswith(b"\n") else ""
+    except UnicodeDecodeError:
+        name = ""
+    if not PRICE_BOOK_NAME.fullmatch(name):
+        raise ValueError(f"PRICE_BOOK in {root} is missing, is not a regular file, or is not one line "
+                         "naming a book (prices-YYYYMMDD.json)")
+    book = root / name
+    if book.is_symlink() or not book.is_file():
+        raise ValueError(f"PRICE_BOOK in {root} names {name}, which is missing or is not a regular file")
+    return book
+
+
 def initial_config() -> tuple[dict, list[str], list[str]]:
     """Sources for the usual folders, the configuration and what was not found."""
     candidates = (("claude", "CLAUDE_CONFIG_DIR", "projects"), ("codex", "CODEX_HOME", "sessions"))
@@ -310,7 +343,7 @@ def initial_config() -> tuple[dict, list[str], list[str]]:
              f"{'The default folders are registered anyway. ' if not registered else ''}"
              "Add explicit Windows roots and GLM report/router sources. Unclassified roles stay unknown.")
     config = {"sources": sources or defaults, "repo_aliases": {}, "agent_roles": {}, "type_roles": {},
-              "price_book": str(Path(__file__).resolve().parent.parent / "prices-20261220.json"),
+              "price_book": str(price_book_in_force()),
               "notes": notes}
     return config, registered, not_found
 

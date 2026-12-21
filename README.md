@@ -356,11 +356,14 @@ row without `message.id` or `requestId` is a `missing_response_identity` issue.
 
 ## Prices, coverage and statuses
 
-`prices-20261220.json` is a dated list-price book, never updated from the Internet; `init-config`
-registers it. Each model in it names its source and the date its rates were read. A database
-stores the rates it was ingested with, so a new book applies from the next ingest, or at once with
-`--prices`. The earlier book, `prices-20261022.json`, stays for the shipped example, whose expected
-output names its date, and for revaluing under it.
+The file `PRICE_BOOK` at the repository root names the book in force, in one line:
+`prices-YYYYMMDD.json`. That book is a dated list-price book, never updated from the Internet, and
+`init-config` registers it. Each model in the book names its source and the date its rates were
+read. A database stores the rates it was ingested with, so a new book applies from the next ingest,
+or at once with `--prices`. Moving the pointer to a new book is one line; the tests that pin the
+rates of the book in force (`tests/test_price_book.py`) change with the rates. The earlier book,
+`prices-20261022.json`, stays for the shipped example, whose expected output names its date, and
+for revaluing under it.
 `--prices other-book.json` revalues the same selection under another book. Each model declares
 rates per million tokens and a unit; USD and credits are never added together. Models without a
 rate stay unpriced and keep their tokens; GLM has no invented dollar rate. For Claude Code, fast
