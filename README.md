@@ -150,9 +150,22 @@ Markdown only.
 A range comes from price tiers a record cannot choose between and from cache writes of unknown
 lifetime. `at_min` is the split in the cheapest reading of each event and `at_max` the split in the
 dearest, so the four categories add up to the total's `known_min` and `known_max`; a category's
-`at_min` can exceed its `at_max`. Service multipliers (fast, geo) are inside each category. Events
-of the runs listed in `aggregate_detail_overlaps`, known zero usage and events the book cannot
-price are left out; unpriced events are counted. `complete` is true when the status is not
+`at_min` can exceed its `at_max`, so the two are readings, not a range. In Markdown, a unit whose
+total is a range shows both readings, each with its own share, and the group table prints
+`<at_min> at min, <at_max> at max`.
+
+- Tokens: fresh input is the input total less cache reads and cache writes; cache write tokens
+  include every lifetime (5-minute, 1-hour and unknown); output is the output total as recorded.
+- A share is a fraction from 0 to 1 of the total at the same end (`share_at_min` of `known_min`,
+  `share_at_max` of `known_max`), null when that total is 0. It is not a bound on the true share.
+- Service multipliers are inside each category and apply only to events of the `claude_code`
+  client: `fast` speed doubles the amount and geo `us` multiplies it by 1.1.
+- The sums are exact within `Decimal`'s 28 significant digits, which the price books shipped with
+  the tool (short decimal rates) stay well inside; rates given as long binary floats with very large
+  token counts can differ in the last digit.
+
+Events of the runs listed in `aggregate_detail_overlaps`, known zero usage and events the book
+cannot price are left out; unpriced events are counted. `complete` is true when the status is not
 `partial`, no event is unpriced and no aggregate crosses the selection boundary; otherwise the
 amounts are known amounts only.
 

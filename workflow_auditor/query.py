@@ -632,8 +632,8 @@ def _context_sizes(store: Store, selection: Selection, price_book: dict | None, 
 CATEGORIES = ("fresh_input", "cache_read", "cache_write", "output")
 
 
-def category_costs(event: Event, book: dict) -> tuple[str, dict[str, Decimal], dict[str, Decimal]] | None:
-    """The unit and the four-category split of the cheapest and of the dearest reading of value; None exactly when value is.
+def category_costs(event: Event, book: dict) -> tuple[str, Decimal, Decimal, dict[str, Decimal], dict[str, Decimal]] | None:
+    """The unit, value's own minimum and maximum, and the four-category split of the cheapest and of the dearest reading of value; None exactly when value is.
     Readings come in value's order (per tier, unknown-lifetime writes at the cheaper rate, then the dearer);
     the first whose total equals the minimum, and the first whose total equals the maximum, are returned."""
     quote = value(event, book)
@@ -664,7 +664,7 @@ def category_costs(event: Event, book: dict) -> tuple[str, dict[str, Decimal], d
                           (w5, p.get("write_5m", p["input"])), (w1, p.get("write_1h", p["input"]))))
                      + Decimal(unknown) * rate) / 1000000 * factor
             readings.append((total, {k: raw[k] / 1000000 * factor for k in CATEGORIES}))
-    return (unit, next(split for total, split in readings if total == low),
+    return (unit, low, high, next(split for total, split in readings if total == low),
             next(split for total, split in readings if total == high))
 
 
@@ -672,7 +672,14 @@ BREAKDOWN_INTERPRETATION = ("Amounts are list estimates, not invoices.",
                             "A range comes from price tiers the record cannot choose between and from cache writes of unknown lifetime.",
                             "at_min is the split in the cheapest reading of each event and at_max the split in the dearest, so the four "
                             "categories add up to the total at each end, and a category's at_min can exceed its at_max.",
-                            "Service multipliers are inside each category.",
+                            "A share is a fraction from 0 to 1 of the total at the same end (share_at_min of known_min, share_at_max of "
+                            "known_max), not a bound on the true share; it is null when that total is 0.",
+                            "Fresh input tokens are the input total less cache reads and cache writes; cache write tokens include every "
+                            "lifetime; output tokens are the output total as recorded.",
+                            "Service multipliers (fast, geo us) are inside each category and apply only to events of the claude_code "
+                            "client: fast doubles the amount, geo us multiplies it by 1.1.",
+                            "The sums are exact within Decimal's 28 significant digits; rates given as long binary floats with very large "
+                            "token counts can differ in the last digit.",
                             "When complete is false the amounts are known amounts only.")
 
 
@@ -693,8 +700,7 @@ def category_breakdown(store: Store, selection: Selection, price_book: dict | No
             split = category_costs(e, book)
             if split is None:
                 continue
-            unit, at_min, at_max = split
-            _, low, high = value(e, book)
+            unit, low, high, at_min, at_max = split
             t = e.tokens
             cell = cells[(e.provider, e.model)].setdefault(
                 unit, [0, Decimal(0), Decimal(0), dict.fromkeys(CATEGORIES, 0), dict.fromkeys(CATEGORIES, Decimal(0)),

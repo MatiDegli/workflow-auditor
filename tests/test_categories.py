@@ -3,6 +3,7 @@ from decimal import Decimal
 from pathlib import Path
 import io
 import json
+import re
 import tempfile
 import unittest
 
@@ -23,6 +24,9 @@ BOOK = {'as_of': '2026-10-22', 'source': 'synthetic test rates, not a provider p
                    'overlap': {'unit': 'u1', 'tiers': [{**TIER, 'min_context': 0, 'max_context': 3000000},
                                                        {'input': 1, 'read': 2, 'output': 40, 'write_5m': 1, 'write_1h': 1, 'min_context': 1000000, 'max_context': 4000000}]},
                    'other': {'unit': 'u2', 'tiers': [{'input': 1, 'read': 1, 'output': 1}]},
+                   # No write rates, and a read rate unlike the input rate; zero at the minimum, positive at the maximum.
+                   'nowrite': {'unit': 'u4', 'tiers': [{'input': 2, 'read': 5, 'output': 1}]},
+                   'zerolow': {'unit': 'u3', 'tiers': [{'input': 0, 'read': 0, 'output': 0, 'write_5m': 0, 'write_1h': 2}]},
                    'free': {'unit': 'u1', 'tiers': [{'input': 0, 'read': 0, 'output': 0}]}}}
 M = 10 ** 6
 AGGREGATE = dict(time_kind='aggregate', at=None, start=START, end=START + 3600,
@@ -116,9 +120,9 @@ class CategoryTests(unittest.TestCase):
         for e in VARIED:
             with self.subTest(e.key):
                 quote, split = value(e, BOOK), category_costs(e, BOOK)
-                self.assertEqual(split[0], quote[0])
-                self.assertEqual((sum(split[1].values()), sum(split[2].values())), quote[1:])
-                self.assertEqual([list(s) for s in split[1:]], [list(CATEGORIES)] * 2)
+                self.assertEqual(split[:3], quote)
+                self.assertEqual((sum(split[3].values()), sum(split[4].values())), quote[1:])
+                self.assertEqual([list(s) for s in split[3:]], [list(CATEGORIES)] * 2)
 
     def test_none_exactly_when_value_is(self):
         for e in UNPRICEABLE:
@@ -132,10 +136,10 @@ class CategoryTests(unittest.TestCase):
     def test_the_split_of_one_event(self):
         # 100,000 5-minute writes at 3.75, 200,000 one-hour writes at 6, 300,000 unknown at 3.75 or 6.
         split = category_costs(event('x', tokens=WRITES), BOOK)
-        self.assertEqual(split[1], {'fresh_input': Decimal('0.9'), 'cache_read': Decimal('0.03'),
+        self.assertEqual(split[3], {'fresh_input': Decimal('0.9'), 'cache_read': Decimal('0.03'),
                                     'cache_write': Decimal('0.375') + Decimal('1.2') + Decimal('1.125'), 'output': Decimal('0.75')})
-        self.assertEqual(split[2]['cache_write'], Decimal('0.375') + Decimal('1.2') + Decimal('1.8'))
-        self.assertEqual((split[2]['fresh_input'], split[2]['cache_read'], split[2]['output']), (Decimal('0.9'), Decimal('0.03'), Decimal('0.75')))
+        self.assertEqual(split[4]['cache_write'], Decimal('0.375') + Decimal('1.2') + Decimal('1.8'))
+        self.assertEqual((split[4]['fresh_input'], split[4]['cache_read'], split[4]['output']), (Decimal('0.9'), Decimal('0.03'), Decimal('0.75')))
 
     def test_the_first_reading_whose_total_matches_is_picked(self):
         # Two tiers with the same total but different splits: the first tier's split is returned at both ends.
@@ -144,13 +148,13 @@ class CategoryTests(unittest.TestCase):
         e = event('t', 'm', Tokens(M, 0, M // 2, 0, None, M // 2, 0))
         self.assertEqual(value(e, book), ('u', Decimal(1), Decimal(1)))
         split = category_costs(e, book)
-        for end in (split[1], split[2]):
+        for end in split[3:]:
             self.assertEqual((end['fresh_input'], end['cache_write']), (Decimal('0.5'), Decimal('0.5')))
 
     def test_a_category_at_min_can_exceed_at_max(self):
         split = category_costs(event('x', 'overlap', Tokens(2 * M, 500000, 300000, 700)), BOOK)
-        self.assertTrue(any(split[1][n] > split[2][n] for n in CATEGORIES))
-        self.assertTrue(any(split[1][n] < split[2][n] for n in CATEGORIES))
+        self.assertTrue(any(split[3][n] > split[4][n] for n in CATEGORIES))
+        self.assertTrue(any(split[3][n] < split[4][n] for n in CATEGORIES))
 
     def put_all(self):
         self.put(VARIED + UNPRICEABLE + [event('zero', tokens=Tokens(0, 0, 0, 0), at=30)])
@@ -273,12 +277,89 @@ class CategoryTests(unittest.TestCase):
         code, out, err = self.command('--format', 'markdown')
         self.assertEqual((code, err), (0, ''))
         self.assertTrue(out.startswith('# List estimate by token category\n\nStatus: ready; unpriced events: 0; complete: yes.\n'))
-        self.assertIn('| Category | Tokens | List estimate | Share |\n| --- | ---: | --- | --- |\n| Fresh input | 1000000 | 1.000000 | 1.000000 |', out)
+        self.assertIn('## u\\|1\n\n| Category | Tokens | List estimate | Share |\n| --- | ---: | --- | --- |\n| Fresh input | 1000000 | 1.000000 | 1.000000 |', out)
         self.assertIn('| Total | 1000000 | 1.000000 | - |', out)
         self.assertIn('| Provider | Model | Unit | Fresh input | Cache read | Cache write | Output | Total |', out)
         self.assertIn('| p\\|q | pipe\\|model&#10;x | u\\|1 | 1.000000 | 0.000000 | 0.000000 | 0.000000 | 1.000000 |', out)
         self.assertIn('## u\\|1', out)
-        self.assertIn('–', out)  # A range of the writes of unknown lifetime.
+        self.assertIn('at min', out)  # The writes of unknown lifetime give two readings.
+
+    def cells(self, line):
+        return len(re.split(r'(?<!\\)\|', line.strip())) - 2
+
+    def assert_tables_aligned(self, out):
+        blocks, block = [], []
+        for line in out.split('\n') + ['']:
+            if line.startswith('|'):
+                block.append(line)
+            elif block:
+                blocks.append(block)
+                block = []
+        for block in blocks:
+            self.assertEqual(len({self.cells(line) for line in block}), 1, block)
+        return blocks
+
+    def test_markdown_two_readings_exact_rows(self):
+        self.put([event('a', tokens=WRITES)])
+        out = self.command('--format', 'markdown')[1]
+        self.assertIn('\n\nTwo readings, not a range: the first amount is the split in the cheapest reading of each event and the second '
+                      'in the dearest; a share is taken within its own reading, so it is not a bound.\n\n## u1\n\n', out)
+        self.assertIn('| Category | Tokens | At minimum | Share | At maximum | Share |\n| --- | ---: | --- | --- | --- | --- |\n'
+                      '| Fresh input | 300000 | 0.900000 | 0.205479 | 0.900000 | 0.178042 |\n'
+                      '| Cache read | 100000 | 0.030000 | 0.006849 | 0.030000 | 0.005935 |\n'
+                      '| Cache write | 600000 | 2.700000 | 0.616438 | 3.375000 | 0.667656 |\n'
+                      '| Output | 50000 | 0.750000 | 0.171233 | 0.750000 | 0.148368 |\n'
+                      '| Total | 1050000 | 4.380000 | - | 5.055000 | - |\n', out)
+        self.assertIn('| test | flat | u1 | 0.900000 | 0.030000 | 2.700000 at min, 3.375000 at max | 0.750000 | 4.380000 at min, 5.055000 at max |\n', out)
+        self.assert_tables_aligned(out)
+
+    def test_markdown_one_reading_form_and_aligned_tables(self):
+        self.put([event('a', 'pipe|model\nx', Tokens(M, 0, 0, 0), provider='p|q'), event('b', 'other', Tokens(500, 100, 50, 7), at=1)])
+        book = {**BOOK, 'models': {**BOOK['models'], 'pipe|model\nx': {'unit': 'u|1', 'tiers': [{'input': 1, 'read': 1, 'output': 1}]}}}
+        self.store.put_config({'sources': [{'name': 'test'}], 'prices': book})
+        out = self.command('--format', 'markdown')[1]
+        self.assertNotIn('Two readings', out)
+        self.assertNotIn('At minimum', out)
+        self.assertEqual([len(b) for b in self.assert_tables_aligned(out)], [7, 7, 4])
+
+    def test_a_null_share_at_one_end_hides_nothing(self):
+        self.put([event('z', 'zerolow', Tokens(M, 0, M, 0))])
+        result = self.breakdown()
+        total = next(t for t in result['totals'] if t['unit'] == 'u3')
+        self.assertEqual((total['total']['known_min'], total['total']['known_max']), ('0', '2'))
+        write = total['categories']['cache_write']
+        self.assertEqual((write['share_at_min'], write['share_at_max']), (None, '1'))
+        self.assertEqual(total['categories']['fresh_input']['share_at_max'], '0')
+        group = result['groups'][0]['estimates'][0]['categories']['cache_write']
+        self.assertEqual((group['share_at_min'], group['share_at_max']), (None, '1'))
+        out = self.command('--format', 'markdown')[1]
+        self.assertIn('| Cache write | 1000000 | 0.000000 | - | 2.000000 | 1.000000 |\n', out)
+        self.assertIn('| Fresh input | 0 | 0.000000 | - | 0.000000 | 0.000000 |\n', out)
+        self.assertIn('| Total | 1000000 | 0.000000 | - | 2.000000 | - |\n', out)
+
+    def test_an_aggregate_outside_every_tier_bound_is_priced_over_all_tiers(self):
+        e = event('agg', 'overlap', Tokens(5 * M, 500000, 300000, 700), **AGGREGATE)
+        quote, split = value(e, BOOK), category_costs(e, BOOK)
+        self.assertIsNotNone(quote)
+        self.assertEqual((split[:3], sum(split[3].values()), sum(split[4].values())), (quote, quote[1], quote[2]))
+        self.put([e])
+        self.assert_adds_up(self.breakdown())
+
+    def test_default_write_rates_are_the_input_rate(self):
+        e = event('n', 'nowrite', Tokens(M, 0, M // 2, 0, None, M // 4, 0))
+        split = category_costs(e, BOOK)
+        for end in split[3:]:
+            self.assertEqual(end['cache_write'], Decimal('1'))  # 500,000 writes at the input rate 2, not the read rate 5.
+        self.assertEqual((split[1], split[2]), (Decimal('2'), Decimal('2')))
+
+    def test_a_unit_sums_the_tokens_of_all_its_groups(self):
+        self.put([event('a', tokens=Tokens(1000, 100, 50, 10)), event('b', 'tiered', Tokens(2000, 200, 70, 20), at=1),
+                  event('c', 'flat', Tokens(3000, 300, 30, 30), provider='alpha', at=2)])
+        result = self.breakdown()
+        self.assertEqual(len(result['groups']), 3)
+        self.assertEqual({n: c['tokens'] for n, c in result['totals'][0]['categories'].items()},
+                         {'fresh_input': 850 + 1730 + 2670, 'cache_read': 600, 'cache_write': 150, 'output': 60})
+        self.assert_adds_up(result)
 
     def test_markdown_flags_incomplete(self):
         self.put([event('a'), event('b', 'mystery', at=1)])
@@ -289,8 +370,14 @@ class CategoryTests(unittest.TestCase):
         self.put([event('a')])
         code, out, err = self.command('--group-by', 'repo')
         self.assertEqual((code, out), (2, ''))
-        for args in (('--labels', 'x'), ('--acknowledgments', 'x'), ('--label', 'x'), ('--format', 'text')):
-            self.assertEqual(self.command(*args)[0], 2)
+        self.assertIn('unrecognized arguments: --group-by repo', err)
+        for args in (('--labels', 'x'), ('--acknowledgments', 'x'), ('--label', 'x')):
+            code, out, err = self.command(*args)
+            self.assertEqual((code, out), (2, ''))
+            self.assertIn(f'unrecognized arguments: {args[0]} x', err)
+        code, out, err = self.command('--format', 'text')
+        self.assertEqual((code, out), (2, ''))
+        self.assertIn("invalid choice: 'text'", err)
         code, out, err = self.command()
         self.assertEqual((code, err), (0, ''))
         self.assertEqual(json.loads(out)['schema'], 'workflow_auditor.categories.v1')

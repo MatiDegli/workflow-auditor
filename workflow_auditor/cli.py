@@ -163,19 +163,40 @@ def markdown(result: dict) -> str:
     if result.get("schema") == "workflow_auditor.categories.v1":
         names = {"fresh_input": "Fresh input", "cache_read": "Cache read", "cache_write": "Cache write", "output": "Output"}
 
-        def share(low, high):
-            return "-" if low is None or high is None else amount(low, high)
+        def same(low, high):
+            return Decimal(low) == Decimal(high)
 
+        def reading(low, high):
+            return display(low) if same(low, high) else f"{display(low)} at min, {display(high)} at max"
+
+        def share(value):
+            return "-" if value is None else display(value)
+
+        ranged = any(not same(t["total"]["known_min"], t["total"]["known_max"]) for t in result["totals"]) or any(
+            not same(q["categories"][n]["at_min"], q["categories"][n]["at_max"])
+            for g in result["groups"] for q in g["estimates"] for n in names)
         lines = ["# List estimate by token category", "",
                  f"Status: {result['status']}; unpriced events: {result['unpriced_events']}"
                  + ("; complete: yes." if result["complete"] else "; complete: no (known amounts only).")]
+        if ranged:
+            lines += ["", "Two readings, not a range: the first amount is the split in the cheapest reading of each event and the "
+                      "second in the dearest; a share is taken within its own reading, so it is not a bound."]
         for t in result["totals"]:
             c = t["categories"]
-            lines += ["", f"## {cell(t['unit'])}", "", "| Category | Tokens | List estimate | Share |", "| --- | ---: | --- | --- |"]
-            for name in names:
-                lines.append(f"| {names[name]} | {c[name]['tokens']} | {amount(c[name]['at_min'], c[name]['at_max'])} | "
-                             f"{share(c[name]['share_at_min'], c[name]['share_at_max'])} |")
-            lines.append(f"| Total | {sum(v['tokens'] for v in c.values())} | {amount(t['total']['known_min'], t['total']['known_max'])} | - |")
+            lines += ["", f"## {cell(t['unit'])}", ""]
+            total = t["total"]
+            tokens = sum(v["tokens"] for v in c.values())
+            if same(total["known_min"], total["known_max"]):
+                lines += ["| Category | Tokens | List estimate | Share |", "| --- | ---: | --- | --- |"]
+                for name in names:
+                    lines.append(f"| {names[name]} | {c[name]['tokens']} | {amount(c[name]['at_min'], c[name]['at_max'])} | {share(c[name]['share_at_min'])} |")
+                lines.append(f"| Total | {tokens} | {display(total['known_min'])} | - |")
+            else:
+                lines += ["| Category | Tokens | At minimum | Share | At maximum | Share |", "| --- | ---: | --- | --- | --- | --- |"]
+                for name in names:
+                    lines.append(f"| {names[name]} | {c[name]['tokens']} | {display(c[name]['at_min'])} | {share(c[name]['share_at_min'])} | "
+                                 f"{display(c[name]['at_max'])} | {share(c[name]['share_at_max'])} |")
+                lines.append(f"| Total | {tokens} | {display(total['known_min'])} | - | {display(total['known_max'])} | - |")
         if not result["totals"]:
             lines += ["", "No priced event in this selection."]
         else:
@@ -184,8 +205,8 @@ def markdown(result: dict) -> str:
             for g in result["groups"]:
                 for q in g["estimates"]:
                     lines.append(f"| {cell(g['provider'])} | {cell(g['model'])} | {cell(q['unit'])} | "
-                                 + " | ".join(amount(q["categories"][n]["at_min"], q["categories"][n]["at_max"]) for n in names)
-                                 + f" | {amount(q['known_min'], q['known_max'])} |")
+                                 + " | ".join(reading(q["categories"][n]["at_min"], q["categories"][n]["at_max"]) for n in names)
+                                 + f" | {reading(q['known_min'], q['known_max'])} |")
         return "\n".join(lines) + "\n"
     if result.get("schema") == "workflow_auditor.compare.v1":
         return "# Period comparison\n\n## Before\n\n" + markdown(result["before"]) + "\n## After\n\n" + markdown(result["after"]) + "\n" + result["interpretation"] + "\n"
