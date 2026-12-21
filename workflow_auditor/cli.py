@@ -14,7 +14,7 @@ from .acknowledgments import parse_acknowledgments
 from .labels import read_labels
 from .model import timestamp
 from .present import text_compare, text_report, text_series
-from .query import UNPRICED_REASONS, Selection, compare_periods, report, series
+from .query import UNPRICED_REASONS, Selection, compare_periods, report, run_ranking, series
 from .store import Store
 
 UNPRICED_WORDS = {"model_not_in_price_book": "not in the price book", "missing_counter": "missing counter",
@@ -29,7 +29,7 @@ def load(path: Path) -> dict:
 
 
 def selection(args: argparse.Namespace) -> Selection:
-    groups = () if args.command == "series" and args.group_by == "" else tuple(args.group_by.split(","))
+    groups = ("run",) if args.command == "runs" else () if args.command == "series" and args.group_by == "" else tuple(args.group_by.split(","))
     labels = read_labels(args.labels) if getattr(args, "labels", None) else None
     return Selection(timestamp(args.since), timestamp(args.until), tuple(args.repo or []), tuple(args.provider or []),
                      tuple(args.role or []), tuple(args.agent or []), tuple(args.model or []), args.descendants,
@@ -100,6 +100,37 @@ def markdown(result: dict) -> str:
         # Model and provider names come from the logs: a pipe or a line break in one must not break out of the bullet.
         return ["- Models with unpriced events: " + "; ".join(names).replace("|", "\\|").replace("\r", "&#13;").replace("\n", "&#10;") + "."]
 
+    if result.get("schema") == "workflow_auditor.runs.v1":
+        def cell(value):
+            # Run, repo and model values come from logs: a pipe or a line break must not leave the cell.
+            return str(value).replace("\\", "\\\\").replace("|", "\\|").replace("\r", "&#13;").replace("\n", "&#10;")
+
+        def amount(low, high):
+            if low is not None and high is not None and Decimal(str(low)) == Decimal(str(high)):
+                return display(low)
+            return f"{display(low)}–{display(high)}"  # A null share shows as unknown.
+
+        lines = ["# Runs ranked by list estimate", "", f"Status: {result['status']}. Registered sources only; estimates are not billing.", "",
+                 f"UTC window: [{result['selection']['since_utc']}, {result['selection']['until_exclusive_utc']}). Unbounded endpoints are null.", ""]
+        for ranking in result["rankings"]:
+            tenth, pct = ranking["costliest_tenth"], ranking["percentiles"]
+            lines += [f"## {cell(ranking['unit'])}", "",
+                      f"Ranked runs: {ranking['ranked_runs']}; runs with unpriced events: {ranking['runs_with_unpriced_events']}; "
+                      f"total: {amount(ranking['total']['known_min'], ranking['total']['known_max'])}; "
+                      + "; ".join(f"{name}: {amount(pct[name]['known_min'], pct[name]['known_max'])}" for name in ("p50", "p90", "p99"))
+                      + f"; costliest tenth: {tenth['runs']} {'run' if tenth['runs'] == 1 else 'runs'}, share "
+                      + ("unknown" if tenth["share_min"] is None and tenth["share_max"] is None
+                         else amount(tenth["share_min"], tenth["share_max"]))
+                      + ("; complete: yes." if ranking["complete"] else "; complete: no (known amounts only: lower bounds)."), "",
+                      "| Rank | Run | Repos | Models | Events | Agent-hours | List estimate |",
+                      "| ---: | --- | --- | --- | ---: | ---: | --- |"]
+            for row in ranking["top"]:
+                lines.append(f"| {row['rank']} | {cell(row['run'])} | {cell(', '.join(row['repos']))} | {cell(', '.join(row['models']))} | "
+                             f"{row['events']} | {display(row['agent_hours'])} | {amount(row['known_min'], row['known_max'])} |")
+            lines.append("")
+        if not result["rankings"]:
+            lines += ["No priced run in this selection.", ""]
+        return "\n".join(lines + [result["interpretation"]]) + "\n"
     if result.get("schema") == "workflow_auditor.compare.v1":
         return "# Period comparison\n\n## Before\n\n" + markdown(result["before"]) + "\n## After\n\n" + markdown(result["after"]) + "\n" + result["interpretation"] + "\n"
     if result.get("schema") == "workflow_auditor.series.v1":
@@ -215,7 +246,7 @@ def main(argv: list[str] | None = None) -> int:
     imp.add_argument("--db", type=Path, required=True)
     init = commands.add_parser("init-config", help="Write an editable source configuration; does not import")
     init.add_argument("--output", type=Path, required=True)
-    for command in ("report", "compare", "series"):
+    for command in ("report", "compare", "series", "runs"):
         sub = commands.add_parser(command)
         sub.add_argument("--db", type=Path, required=True)
         sub.add_argument("--since", help="Inclusive ISO timestamp, explicit UTC offset required")
@@ -223,12 +254,14 @@ def main(argv: list[str] | None = None) -> int:
         for option in ("repo", "provider", "role", "agent", "model"):
             sub.add_argument("--" + option, action="append")
         sub.add_argument("--descendants", action="store_true", help="Include known descendants of --agent")
-        sub.add_argument("--group-by", default="" if command == "series" else "repo,provider,role",
-                         help="Comma-separated: repo,provider,role,agent,model,client,run,label (label needs --labels)")
+        if command != "runs":
+            sub.add_argument("--group-by", default="" if command == "series" else "repo,provider,role",
+                             help="Comma-separated: repo,provider,role,agent,model,client,run,label (label needs --labels)")
         sub.add_argument("--activity", choices=("buckets", "observed"), default="buckets")
         sub.add_argument("--bucket-seconds", type=int, default=600)
         sub.add_argument("--prices", type=Path, help="Explicit revaluation using another dated price book")
-        sub.add_argument("--format", choices=("json", "markdown", "text", "auto"), default="auto")
+        sub.add_argument("--format", choices=("json", "markdown") if command == "runs" else ("json", "markdown", "text", "auto"),
+                         default="json" if command == "runs" else "auto")
         sub.add_argument("--output", type=Path)
         if command in ("report", "series"):
             sub.add_argument("--acknowledgments", type=Path, help="Explicit source-issue acknowledgments file")
@@ -239,6 +272,8 @@ def main(argv: list[str] | None = None) -> int:
             sub.add_argument("--every", help="Period unit: <n>min with n dividing 60, <n>h with n dividing 24, day, week or month")
             sub.add_argument("--tz", default="UTC",
                              help="IANA zone name or fixed offset +HH:MM / -HH:MM; write a negative offset attached: --tz=-03:00")
+        if command == "runs":
+            sub.add_argument("--top", type=int, default=10, help="Runs listed in each ranking (default 10; 0 lists none)")
         if command == "compare":
             for option in ("before-start", "before-end", "after-start", "after-end"):
                 sub.add_argument("--" + option, required=True)
@@ -278,6 +313,8 @@ def main(argv: list[str] | None = None) -> int:
                 if not args.every:
                     raise ValueError("--every is required for series")
                 result = series(store, sel, args.every, args.tz, prices, acknowledgments=acknowledgments)
+            elif args.command == "runs":
+                result = run_ranking(store, sel, prices, args.top)
             else:
                 before = replace(sel, since=timestamp(args.before_start), until=timestamp(args.before_end))
                 after = replace(sel, since=timestamp(args.after_start), until=timestamp(args.after_end))

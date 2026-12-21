@@ -462,6 +462,81 @@ def _view(loaded: _Loaded, selection: Selection, book: dict, selected: list[Even
                       "List estimates, CLI estimates, cash and subscription quota are separate measures."]}
 
 
+RUNS_INTERPRETATION = ("Runs ranked by known list estimate. List estimates are not billing; "
+                       "a run with unpriced events is ranked by a lower bound.")
+
+
+def run_ranking(store: Store, selection: Selection, price_book: dict | None = None, top: int = 10) -> dict:
+    if type(top) is not int or top < 0:
+        raise ValueError("--top must be a non-negative integer")
+    with store.read_snapshot():
+        return _run_ranking(store, selection, price_book, top)
+
+
+def _run_ranking(store: Store, selection: Selection, price_book: dict | None, top: int) -> dict:
+    loaded = _load(store)
+    book = price_book if price_book is not None else loaded.config.get("prices", {})
+    crossers = []
+    selected, omitted, tree_issues = select(loaded.events, selection, None, crossers=crossers)
+
+    def view(group_by):
+        return _view(loaded, replace(selection, group_by=group_by), book, selected, omitted, tree_issues,
+                     revalued=price_book is not None, crossers=crossers)
+
+    by_run = view(("run",))
+    touched: dict = defaultdict(lambda: ([], [], []))  # run -> repos, providers, models
+    for g in view(("run", "repo", "provider", "model"))["groups"]:
+        for values, key in zip(touched[g["group"]["run"]], ("repo", "provider", "model")):
+            if isinstance(g["group"][key], str):
+                values.append(g["group"][key])
+    per_unit: dict[str, list] = defaultdict(list)  # unit -> [(run group, its estimate entry)]
+    for g in by_run["groups"]:
+        for entry in g["list_estimates"]:
+            per_unit[entry["unit"]].append((g, entry))
+
+    def percentile(values: list[Decimal], p: int) -> Decimal:
+        return sorted(values)[-(-p * len(values) // 100) - 1]
+
+    # Whether the known amounts are the whole selection, the same in every ranking.
+    complete = (by_run["status"] != "partial" and by_run["summary"]["unpriced_events"] == 0
+                and not by_run["coverage"]["omitted"]["aggregate_crosses_boundary"])
+    rankings = []
+    for unit in sorted(per_unit):
+        rows = [(g, entry, Decimal(entry["known_min"]), Decimal(entry["known_max"])) for g, entry in per_unit[unit]]
+        rows.sort(key=lambda r: (-r[3], -r[2], str(r[0]["group"]["run"])))
+        mins, maxes = [r[2] for r in rows], [r[3] for r in rows]
+        n = len(rows)
+        quote = next(q for q in by_run["summary"]["list_estimates"] if q["unit"] == unit)
+        total_min, total_max = Decimal(quote["known_min"]), Decimal(quote["known_max"])  # The report's own totals.
+        k = -(-n // 10)
+        tenth_min = sum(sorted(mins, reverse=True)[:k], Decimal(0))
+        tenth_max = sum(sorted(maxes, reverse=True)[:k], Decimal(0))
+        unpriced_runs = sum(1 for r in rows if r[0]["unpriced_events"] > 0)
+        listed = []
+        for rank, (g, entry, low, high) in enumerate(rows[:top], 1):
+            run = g["group"]["run"]
+            repos, providers, models = (sorted(set(v)) for v in touched[run])
+            listed.append({"rank": rank, "run": run, "repos": repos, "providers": providers, "models": models,
+                           "events": g["events"], "priced_events": entry["priced_events"],
+                           "unpriced_events": g["unpriced_events"], "agent_hours": g["activity"]["agent_hours"],
+                           "known_min": str(low), "known_max": str(high)})
+        rankings.append({
+            "unit": unit, "ranked_runs": n, "runs_with_unpriced_events": unpriced_runs,
+            "complete": complete,
+            "total": {"known_min": quote["known_min"], "known_max": quote["known_max"]},
+            "percentiles": {f"p{p}": {"known_min": str(percentile(mins, p)), "known_max": str(percentile(maxes, p))}
+                            for p in (50, 90, 99)},
+            "costliest_tenth": {"runs": k, "known_min": str(tenth_min), "known_max": str(tenth_max),
+                                "share_min": str(tenth_min / total_max) if total_max else None,
+                                "share_max": str(min(Decimal(1), tenth_max / total_min)) if total_min else None},
+            "top": listed})
+    return {"schema": "workflow_auditor.runs.v1", "status": by_run["status"], "selection": by_run["selection"],
+            "price_basis": by_run["price_basis"], "runs": len(by_run["groups"]),
+            "runs_without_priced_events": sum(1 for g in by_run["groups"] if not g["list_estimates"]),
+            "unpriced_events": by_run["summary"]["unpriced_events"], "omitted": by_run["coverage"]["omitted"],
+            "rankings": rankings, "interpretation": RUNS_INTERPRETATION}
+
+
 MAX_PERIODS = 10000
 
 

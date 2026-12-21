@@ -90,6 +90,19 @@ Choose explicitly with `--format text`, `json`, `markdown` or `auto` (the defaul
 Exact values and provenance live in JSON; use `--group-by` and filters such as
 `--repo example-app` or `--provider anthropic` for detail.
 
+### Runs ranked by list estimate
+
+`runs` ranks the runs of a selection by their known list estimate, per price unit: the total,
+percentiles, the share of the costliest tenth of runs, and the top runs (`--top N`, default 10).
+It writes JSON or Markdown only.
+
+    python3 audit.py runs --db accounting.sqlite --since 2026-10-20T00:00:00Z --top 5 --format markdown
+
+Amounts are known list estimates, not billing. A run with unpriced events is ranked by a lower
+bound. Shares and percentiles bound the true values only when `complete` is true; otherwise they
+are computed from known amounts. `runs` takes no acknowledgments file, so its status is that of
+`report` without one.
+
 ## Importing your own logs
 
 ```bash
