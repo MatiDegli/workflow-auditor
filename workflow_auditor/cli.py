@@ -140,7 +140,8 @@ def markdown(result: dict) -> str:
                  f"Threshold: {result['threshold']} tokens; requests: {result['requests']}; above the threshold: "
                  f"{sum(g['above_threshold']['requests'] for g in result['groups'])}; excluded: "
                  f"{count(left['aggregate_events'], 'aggregate event')}, "
-                 f"{count(left['unknown_input_events'], 'event')} of unknown input size; "
+                 f"{count(left['unknown_input_events'], 'event')} of unknown input size, "
+                 f"{count(left['aggregate_detail_overlap_events'], 'event')} of runs listed in aggregate_detail_overlaps; "
                  f"unpriced events: {result['unpriced_events']}.", ""]
         for t in result["totals"]:
             lines.append(f"- {cell(t['unit'])}: total {amount(t['total']['known_min'], t['total']['known_max'])}; "
@@ -152,11 +153,11 @@ def markdown(result: dict) -> str:
         if not result["requests"]:
             lines.append("No request with a known input size in this selection.")
         else:
-            lines += ["| Provider | Model | Requests | p50 | p90 | p99 | Max | Above | Share above |",
-                      "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"]
+            lines += ["| Provider | Model | Basis | Requests | p50 | p90 | p99 | Max | Above | Share above |",
+                      "| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"]
             for g in result["groups"]:
                 p = g["percentiles"]
-                lines.append(f"| {cell(g['provider'])} | {cell(g['model'])} | {g['requests']} | {p['p50']} | {p['p90']} | {p['p99']} | "
+                lines.append(f"| {cell(g['provider'])} | {cell(g['model'])} | {cell(g['size_basis'])} | {g['requests']} | {p['p50']} | {p['p90']} | {p['p99']} | "
                              f"{g['max']} | {g['above_threshold']['requests']} | {display(g['above_threshold']['share_of_requests'])} |")
         return "\n".join(lines) + "\n"
     if result.get("schema") == "workflow_auditor.compare.v1":

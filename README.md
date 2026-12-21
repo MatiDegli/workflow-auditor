@@ -105,21 +105,38 @@ are computed from known amounts. `runs` takes no acknowledgments file, so its st
 
 ### Context size per request
 
-`context` gives the input size of the requests of a selection, per provider and model: the p50,
-p90 and p99, the maximum, and how many requests are above a threshold (`--threshold N` tokens,
-default 200000). Per price unit it also gives the known list estimate of the requests above the
-threshold and its share of the selection's total. It takes the selection options and `--prices`
+`context` gives the input size of the requests of a selection, per provider, model and size basis:
+the p50, p90 and p99, the maximum, and how many requests are above a threshold (`--threshold N`
+tokens, default 200000). Per price unit it also gives the known list estimate of the requests above
+the threshold and its share of the selection's total. It takes the selection options and `--prices`
 of `runs`, without `--group-by`, and writes JSON or Markdown only.
 
     python3 audit.py context --db accounting.sqlite --since 2026-10-20T00:00:00Z --format markdown
 
-A request is a point event with a known input size, above the threshold when its input size is
-greater than the threshold; what one event is depends on the adapter (see Adapters). Selected
+A request is the word for a sized event: a selected point event with a known input size, above the
+threshold when its input size is greater than the threshold. What one event is depends on the
+adapter (see Adapters); `size_basis` (`Basis` in Markdown) is the unit of the event:
+
+- `counter_delta` (Codex): the difference between two readings of a cumulative counter. The first
+  reading of a file carries everything before it, equal readings are skipped, and a lost reading
+  merges two requests.
+- `response` (Claude): one response. A response whose usage is reported only per iteration is sized
+  as the sum of its iterations.
+- `router_request` (Router): the size comes from `billedInputTokens`, or from `inputTokens` when the
+  row has no `billedInputTokens`.
+
+The percentiles, the maximum and the counts above the threshold of a `counter_delta` group describe
+counter differences, which are requests only if the client wrote one reading per request.
+
+The events of the runs listed in `aggregate_detail_overlaps`, where an aggregate sits beside the
+requests of one provider, run and model, are in neither the sizes nor the totals. Also, selected
 aggregates and point events of unknown input size are left out of the sizes and counted under
 `excluded`. Amounts are known list estimates, not billing, kept apart per price unit. The shares
 bound the true values only when `complete` is true, which asks for a status other than `partial`,
 no unpriced event, no aggregate crossing the selection boundary and nothing under `excluded`;
 otherwise they are lower bounds computed from known amounts.
+
+`complete` is also given at the top level, the same value, so it is there when `totals` is empty.
 
 ## Importing your own logs
 
