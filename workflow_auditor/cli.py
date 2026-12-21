@@ -14,7 +14,7 @@ from .acknowledgments import parse_acknowledgments
 from .labels import read_labels
 from .model import timestamp
 from .present import text_compare, text_report, text_series
-from .query import UNPRICED_REASONS, Selection, compare_periods, context_sizes, report, run_ranking, series
+from .query import UNPRICED_REASONS, Selection, category_breakdown, compare_periods, context_sizes, report, run_ranking, series
 from .store import Store
 
 UNPRICED_WORDS = {"model_not_in_price_book": "not in the price book", "missing_counter": "missing counter",
@@ -29,7 +29,7 @@ def load(path: Path) -> dict:
 
 
 def selection(args: argparse.Namespace) -> Selection:
-    groups = ("run",) if args.command == "runs" else () if args.command == "context" or args.command == "series" and args.group_by == "" else tuple(args.group_by.split(","))
+    groups = ("run",) if args.command == "runs" else () if args.command in ("context", "categories") or args.command == "series" and args.group_by == "" else tuple(args.group_by.split(","))
     labels = read_labels(args.labels) if getattr(args, "labels", None) else None
     return Selection(timestamp(args.since), timestamp(args.until), tuple(args.repo or []), tuple(args.provider or []),
                      tuple(args.role or []), tuple(args.agent or []), tuple(args.model or []), args.descendants,
@@ -160,6 +160,33 @@ def markdown(result: dict) -> str:
                 lines.append(f"| {cell(g['provider'])} | {cell(g['model'])} | {cell(g['size_basis'])} | {g['requests']} | {p['p50']} | {p['p90']} | {p['p99']} | "
                              f"{g['max']} | {g['above_threshold']['requests']} | {display(g['above_threshold']['share_of_requests'])} |")
         return "\n".join(lines) + "\n"
+    if result.get("schema") == "workflow_auditor.categories.v1":
+        names = {"fresh_input": "Fresh input", "cache_read": "Cache read", "cache_write": "Cache write", "output": "Output"}
+
+        def share(low, high):
+            return "-" if low is None or high is None else amount(low, high)
+
+        lines = ["# List estimate by token category", "",
+                 f"Status: {result['status']}; unpriced events: {result['unpriced_events']}"
+                 + ("; complete: yes." if result["complete"] else "; complete: no (known amounts only).")]
+        for t in result["totals"]:
+            c = t["categories"]
+            lines += ["", f"## {cell(t['unit'])}", "", "| Category | Tokens | List estimate | Share |", "| --- | ---: | --- | --- |"]
+            for name in names:
+                lines.append(f"| {names[name]} | {c[name]['tokens']} | {amount(c[name]['at_min'], c[name]['at_max'])} | "
+                             f"{share(c[name]['share_at_min'], c[name]['share_at_max'])} |")
+            lines.append(f"| Total | {sum(v['tokens'] for v in c.values())} | {amount(t['total']['known_min'], t['total']['known_max'])} | - |")
+        if not result["totals"]:
+            lines += ["", "No priced event in this selection."]
+        else:
+            lines += ["", "| Provider | Model | Unit | Fresh input | Cache read | Cache write | Output | Total |",
+                      "| --- | --- | --- | --- | --- | --- | --- | --- |"]
+            for g in result["groups"]:
+                for q in g["estimates"]:
+                    lines.append(f"| {cell(g['provider'])} | {cell(g['model'])} | {cell(q['unit'])} | "
+                                 + " | ".join(amount(q["categories"][n]["at_min"], q["categories"][n]["at_max"]) for n in names)
+                                 + f" | {amount(q['known_min'], q['known_max'])} |")
+        return "\n".join(lines) + "\n"
     if result.get("schema") == "workflow_auditor.compare.v1":
         return "# Period comparison\n\n## Before\n\n" + markdown(result["before"]) + "\n## After\n\n" + markdown(result["after"]) + "\n" + result["interpretation"] + "\n"
     if result.get("schema") == "workflow_auditor.series.v1":
@@ -275,7 +302,7 @@ def main(argv: list[str] | None = None) -> int:
     imp.add_argument("--db", type=Path, required=True)
     init = commands.add_parser("init-config", help="Write an editable source configuration; does not import")
     init.add_argument("--output", type=Path, required=True)
-    for command in ("report", "compare", "series", "runs", "context"):
+    for command in ("report", "compare", "series", "runs", "context", "categories"):
         sub = commands.add_parser(command)
         sub.add_argument("--db", type=Path, required=True)
         sub.add_argument("--since", help="Inclusive ISO timestamp, explicit UTC offset required")
@@ -283,14 +310,14 @@ def main(argv: list[str] | None = None) -> int:
         for option in ("repo", "provider", "role", "agent", "model"):
             sub.add_argument("--" + option, action="append")
         sub.add_argument("--descendants", action="store_true", help="Include known descendants of --agent")
-        if command not in ("runs", "context"):
+        if command not in ("runs", "context", "categories"):
             sub.add_argument("--group-by", default="" if command == "series" else "repo,provider,role",
                              help="Comma-separated: repo,provider,role,agent,model,client,run,label (label needs --labels)")
         sub.add_argument("--activity", choices=("buckets", "observed"), default="buckets")
         sub.add_argument("--bucket-seconds", type=int, default=600)
         sub.add_argument("--prices", type=Path, help="Explicit revaluation using another dated price book")
-        sub.add_argument("--format", choices=("json", "markdown") if command in ("runs", "context") else ("json", "markdown", "text", "auto"),
-                         default="json" if command in ("runs", "context") else "auto")
+        sub.add_argument("--format", choices=("json", "markdown") if command in ("runs", "context", "categories") else ("json", "markdown", "text", "auto"),
+                         default="json" if command in ("runs", "context", "categories") else "auto")
         sub.add_argument("--output", type=Path)
         if command in ("report", "series"):
             sub.add_argument("--acknowledgments", type=Path, help="Explicit source-issue acknowledgments file")
@@ -349,6 +376,8 @@ def main(argv: list[str] | None = None) -> int:
                 result = run_ranking(store, sel, prices, args.top)
             elif args.command == "context":
                 result = context_sizes(store, sel, prices, args.threshold)
+            elif args.command == "categories":
+                result = category_breakdown(store, sel, prices)
             else:
                 before = replace(sel, since=timestamp(args.before_start), until=timestamp(args.before_end))
                 after = replace(sel, since=timestamp(args.after_start), until=timestamp(args.after_end))

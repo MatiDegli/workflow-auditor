@@ -138,6 +138,24 @@ otherwise they are lower bounds computed from known amounts.
 
 `complete` is also given at the top level, the same value, so it is there when `totals` is empty.
 
+### List estimate by token category
+
+`categories` splits the list estimate into fresh input, cache reads, cache writes and output, per
+price unit and per provider and model, with each category's tokens and its share of the total. It
+takes the selection options and `--prices` of `runs`, without `--group-by`, and writes JSON or
+Markdown only.
+
+    python3 audit.py categories --db accounting.sqlite --since 2026-10-20T00:00:00Z --format markdown
+
+A range comes from price tiers a record cannot choose between and from cache writes of unknown
+lifetime. `at_min` is the split in the cheapest reading of each event and `at_max` the split in the
+dearest, so the four categories add up to the total's `known_min` and `known_max`; a category's
+`at_min` can exceed its `at_max`. Service multipliers (fast, geo) are inside each category. Events
+of the runs listed in `aggregate_detail_overlaps`, known zero usage and events the book cannot
+price are left out; unpriced events are counted. `complete` is true when the status is not
+`partial`, no event is unpriced and no aggregate crosses the selection boundary; otherwise the
+amounts are known amounts only.
+
 ## Importing your own logs
 
 ```bash

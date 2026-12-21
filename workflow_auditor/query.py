@@ -629,6 +629,118 @@ def _context_sizes(store: Store, selection: Selection, price_book: dict | None, 
             "complete": complete, "groups": groups, "totals": totals, "interpretation": list(CONTEXT_INTERPRETATION)}
 
 
+CATEGORIES = ("fresh_input", "cache_read", "cache_write", "output")
+
+
+def category_costs(event: Event, book: dict) -> tuple[str, dict[str, Decimal], dict[str, Decimal]] | None:
+    """The unit and the four-category split of the cheapest and of the dearest reading of value; None exactly when value is.
+    Readings come in value's order (per tier, unknown-lifetime writes at the cheaper rate, then the dearer);
+    the first whose total equals the minimum, and the first whose total equals the maximum, are returned."""
+    quote = value(event, book)
+    if quote is None:
+        return None
+    unit, low, high = quote
+    tiers = book["models"][event.model]["tiers"]
+    if event.time_kind != "aggregate":
+        tiers = [p for p in tiers if p.get("min_context", 0) <= event.tokens.input_total <= p.get("max_context", float("inf"))]
+    t = event.tokens
+    factor = Decimal(2 if event.speed == "fast" else 1) if event.client == "claude_code" else Decimal(1)
+    if event.client == "claude_code" and event.geo == "us":
+        factor *= Decimal("1.1")
+    readings = []
+    for p in tiers:
+        w5, w1 = t.write_5m or 0, t.write_1h or 0
+        unknown = (t.cache_write or 0) - w5 - w1
+        rate5, rate1 = (Decimal(money(p.get(k, p["input"]))) for k in ("write_5m", "write_1h"))
+        base = {"fresh_input": Decimal(t.fresh) * Decimal(money(p["input"])),
+                "cache_read": Decimal(t.cache_read or 0) * Decimal(money(p["read"])),
+                "output": Decimal(t.output_total) * Decimal(money(p["output"]))}
+        known_writes = Decimal(w5) * rate5 + Decimal(w1) * rate1
+        for rate in (min(rate5, rate1), max(rate5, rate1)):
+            raw = {**base, "cache_write": known_writes + Decimal(unknown) * rate}
+            # The total as value forms it: one sum, one division, one factor.
+            total = (sum(Decimal(n) * Decimal(money(r)) for n, r in
+                         ((t.fresh, p["input"]), (t.cache_read or 0, p["read"]), (t.output_total, p["output"]),
+                          (w5, p.get("write_5m", p["input"])), (w1, p.get("write_1h", p["input"]))))
+                     + Decimal(unknown) * rate) / 1000000 * factor
+            readings.append((total, {k: raw[k] / 1000000 * factor for k in CATEGORIES}))
+    return (unit, next(split for total, split in readings if total == low),
+            next(split for total, split in readings if total == high))
+
+
+BREAKDOWN_INTERPRETATION = ("Amounts are list estimates, not invoices.",
+                            "A range comes from price tiers the record cannot choose between and from cache writes of unknown lifetime.",
+                            "at_min is the split in the cheapest reading of each event and at_max the split in the dearest, so the four "
+                            "categories add up to the total at each end, and a category's at_min can exceed its at_max.",
+                            "Service multipliers are inside each category.",
+                            "When complete is false the amounts are known amounts only.")
+
+
+def category_breakdown(store: Store, selection: Selection, price_book: dict | None = None) -> dict:
+    with store.read_snapshot():
+        loaded = _load(store)
+        book = price_book if price_book is not None else loaded.config.get("prices", {})
+        crossers = []
+        selected, omitted, tree_issues = select(loaded.events, selection, None, crossers=crossers)
+        view = _view(loaded, replace(selection, group_by=()), book, selected, omitted, tree_issues,
+                     revalued=price_book is not None, crossers=crossers)
+        overlaps = {tuple(x) for x in view["coverage"]["aggregate_detail_overlaps"]}
+        # (provider, model) -> unit -> [priced events, known min, known max, tokens by category, at_min by category, at_max by category].
+        cells: dict = defaultdict(dict)
+        for e in selected:
+            if (e.provider, e.run, e.model) in overlaps or known_zero_usage(e):
+                continue
+            split = category_costs(e, book)
+            if split is None:
+                continue
+            unit, at_min, at_max = split
+            _, low, high = value(e, book)
+            t = e.tokens
+            cell = cells[(e.provider, e.model)].setdefault(
+                unit, [0, Decimal(0), Decimal(0), dict.fromkeys(CATEGORIES, 0), dict.fromkeys(CATEGORIES, Decimal(0)),
+                       dict.fromkeys(CATEGORIES, Decimal(0))])
+            cell[0] += 1
+            cell[1] += low
+            cell[2] += high
+            for name, n in zip(CATEGORIES, (t.fresh, t.cache_read or 0, t.cache_write or 0, t.output_total)):
+                cell[3][name] += n
+                cell[4][name] += at_min[name]
+                cell[5][name] += at_max[name]
+
+    def categories(tokens, mins, maxes, low, high):
+        return {name: {"tokens": tokens[name], "at_min": str(mins[name]), "at_max": str(maxes[name]),
+                       "share_at_min": str(mins[name] / low) if low else None,
+                       "share_at_max": str(maxes[name] / high) if high else None} for name in CATEGORIES}
+
+    merged: dict[str, list] = {}
+    for key in sorted(cells):
+        for unit, cell in cells[key].items():
+            total = merged.setdefault(unit, [0, dict.fromkeys(CATEGORIES, 0), dict.fromkeys(CATEGORIES, Decimal(0)),
+                                             dict.fromkeys(CATEGORIES, Decimal(0))])
+            total[0] += cell[0]
+            for name in CATEGORIES:
+                total[1][name] += cell[3][name]
+                total[2][name] += cell[4][name]
+                total[3][name] += cell[5][name]
+    totals = []
+    for quote in view["summary"]["list_estimates"]:
+        n, tokens, mins, maxes = merged.get(quote["unit"], (0, dict.fromkeys(CATEGORIES, 0), dict.fromkeys(CATEGORIES, Decimal(0)),
+                                                           dict.fromkeys(CATEGORIES, Decimal(0))))
+        totals.append({"unit": quote["unit"], "total": {"known_min": quote["known_min"], "known_max": quote["known_max"]},
+                       "priced_events": n,
+                       "categories": categories(tokens, mins, maxes, Decimal(quote["known_min"]), Decimal(quote["known_max"]))})
+    groups = [{"provider": provider, "model": model,
+               "estimates": [{"unit": unit, "priced_events": c[0], "known_min": str(c[1]), "known_max": str(c[2]),
+                              "categories": categories(c[3], c[4], c[5], c[1], c[2])} for unit, c in sorted(cells[(provider, model)].items())]}
+              for provider, model in sorted(cells)]
+    complete = (view["status"] != "partial" and view["summary"]["unpriced_events"] == 0
+                and not view["coverage"]["omitted"]["aggregate_crosses_boundary"])
+    return {"schema": "workflow_auditor.categories.v1", "status": view["status"], "selection": view["selection"],
+            "price_basis": view["price_basis"], "unpriced_events": view["summary"]["unpriced_events"],
+            "omitted": view["coverage"]["omitted"], "complete": complete, "totals": totals, "groups": groups,
+            "interpretation": list(BREAKDOWN_INTERPRETATION)}
+
+
 MAX_PERIODS = 10000
 
 
