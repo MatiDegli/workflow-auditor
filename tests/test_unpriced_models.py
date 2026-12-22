@@ -2,12 +2,12 @@ from collections import Counter
 from contextlib import redirect_stdout
 from dataclasses import replace
 from pathlib import Path
-import hashlib
 import io
 import json
 import tempfile
 import unittest
 
+import frozen_output
 from workflow_auditor.cli import main, markdown
 from workflow_auditor.model import Event, Tokens, timestamp
 from workflow_auditor.query import Selection, report, series, unpriced_reason, value
@@ -31,13 +31,9 @@ ZERO = Tokens(0, 0, 0, 0)
 GAP = Tokens(1500, 0, 0, 10)  # Inside the gap between TIERS.
 AGGREGATE = dict(time_kind='aggregate', at=None, start=START, end=START+3600,
                  activity_start=None, activity_end=None, activity_basis=None)
-BASELINES = {  # SHA-256 of each output as cli.main wrote it before the unpriced_models field existed.
-    'compare-markdown': 'e6f466f4e51bfbfe06c70a83c8b9cb9b1f225449751da7727aa3ef3cb7136d52',
-    'report-json': '0e43aa6ea4ec1abe7aa02da833bb6688cbbdfaedadc1caff5f6e645f4798a29f',
-    'report-markdown': '5c02b7e2c2c725553f56da5a33c0243b7fbf039d524c917fe37bed9a2f50ff96',
-    'series-json': '073873d33f95274b3c1742ef3bd0de5a724ebd5c0a76caefd90d18ca73a53082',
-    'series-markdown': '5f0c5a173b45a662d4069bbbb754733326eca85fae0c829c220c9d299f4c1e13',
-}
+BASELINES = ('compare-markdown', 'report-json', 'report-markdown', 'series-json', 'series-markdown')
+# Each output as cli.main wrote it before the unpriced_models field existed.
+frozen_output.declare('unpriced_models', BASELINES)
 LISTED = [{'provider': 'test', 'model': 'example-model', 'unpriced_events': 3, 'known_input_tokens': 600,
            'known_output_tokens': 60, 'reasons': {'model_not_in_price_book': 3}},
           {'provider': 'test', 'model': 'priced-model', 'unpriced_events': 3, 'known_input_tokens': 150,
@@ -134,7 +130,7 @@ class UnpricedModelsTests(unittest.TestCase):
                                      ('series-json', 'series', ['--every', '1h', '--format', 'json']),
                                      ('series-markdown', 'series', ['--every', '1h', '--format', 'markdown']),
                                      ('compare-markdown', 'compare', [*COMPARE, '--format', 'markdown'])):
-            yield name, hashlib.sha256(self.cli(command, *RANGE, *extra).replace(str(self.root), '<TMP>').encode()).hexdigest()
+            yield name, self.cli(command, *RANGE, *extra).replace(str(self.root), '<TMP>')
 
     def test_only_the_model_missing_from_the_book_is_listed(self):
         self.put([event('a'), event('b'), event('c', 'example-model')])
@@ -255,7 +251,9 @@ class UnpricedModelsTests(unittest.TestCase):
 
     def test_nothing_unpriced_keeps_the_bytes_it_had(self):
         """Fault: an empty unpriced_models list or bullet appears in a report with nothing unpriced."""
-        self.assertEqual(dict(self.priced_outputs()), BASELINES)
+        outputs = dict(self.priced_outputs())
+        self.assertEqual(sorted(outputs), sorted(BASELINES))
+        frozen_output.check_all(self, 'unpriced_models', BASELINES, [outputs[name] for name in BASELINES])
         result = self.view()
         self.assertEqual((result['summary']['unpriced_events'], result['summary']['zero_usage_events']), (0, 1))
         self.assertNotIn('unpriced_models', result['coverage'])

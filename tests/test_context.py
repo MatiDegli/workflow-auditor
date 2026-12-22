@@ -1,7 +1,6 @@
 from contextlib import redirect_stderr, redirect_stdout
 from decimal import Decimal
 from pathlib import Path
-import hashlib
 import io
 import json
 import subprocess
@@ -9,6 +8,7 @@ import sys
 import tempfile
 import unittest
 
+import frozen_output
 from workflow_auditor.cli import main, markdown
 from workflow_auditor.model import Event, Tokens, timestamp
 from workflow_auditor.query import CONTEXT_INTERPRETATION, Selection, context_sizes, report
@@ -36,9 +36,8 @@ TABLE = ('| Provider | Model | Basis | Requests | p50 | p90 | p99 | Max | Above 
 NO_REQUEST = 'No request with a known input size in this selection.\n'
 LOWER_BOUNDS = '; complete: no (known amounts only: lower bounds).\n'
 NOTHING_LEFT_OUT = {'aggregate_events': 0, 'unknown_input_events': 0, 'aggregate_detail_overlap_events': 0}
-RUNS_BASELINES = {  # SHA-256 of `runs` output as cli.main wrote it before the context view existed.
-    'json': 'f2ead85e5b7736411f93294dfce0f02bc1c8e8e480b81c8d41f74116970a987b',
-    'markdown': '3b980c8203b85227c792db10ea6b447ab9beb3b5b851389c654174bcd78a5dff'}
+RUNS_BASELINES = ('json', 'markdown')  # `runs` output as cli.main wrote it before the context view existed.
+frozen_output.declare('context', [f'runs-{fmt}' for fmt in RUNS_BASELINES])
 
 
 def sized(m):
@@ -361,12 +360,12 @@ class ContextTests(unittest.TestCase):
         """Fault: a helper moved for the context view, or a parser option it shares, moves a byte of `runs`."""
         self.put([event('a', tokens=sized(2), run='run|1'), event('b', 'ranged', RANGED, at=1, run='plain'),
                   event('c', 'other', sized(3), at=2, run='run-é'), event('d', 'mystery', sized(4), at=3, run='m')])
-        for fmt, expected in RUNS_BASELINES.items():
+        for fmt in RUNS_BASELINES:
             out = io.StringIO()
             with redirect_stdout(out):
                 self.assertEqual(main(['runs', '--db', str(self.db), '--format', fmt]), 0)
             with self.subTest(fmt=fmt):
-                self.assertEqual(hashlib.sha256(out.getvalue().encode()).hexdigest(), expected)
+                frozen_output.check(self, 'context', f'runs-{fmt}', out.getvalue())
 
 
 if __name__ == '__main__':

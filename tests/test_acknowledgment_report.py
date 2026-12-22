@@ -8,6 +8,7 @@ import json
 import tempfile
 import unittest
 
+import frozen_output
 from workflow_auditor.acknowledgments import SCHEMA, parse_acknowledgments
 from workflow_auditor.cli import main
 from workflow_auditor.query import Selection, report
@@ -17,15 +18,8 @@ from test_crossing_activity import START, BOOK, point, aggregate
 MARKER = "PRIVATE_REASON_DO_NOT_ECHO"
 ISSUE = {"code": "invalid_json", "line": 2}
 WINDOW = ["--since", "2026-10-20T10:00:00Z", "--until", "2026-10-20T11:00:00Z"]
-BASELINES = {  # Captured from ack/4-1a before reporting changes; replace only the temporary root.
-    "healthy": "44c1097bbe1c197224a7ca0ba027bd5133b04dc1fda8afc7d141c661746dc3f9",
-    "issue": "47ddb9d7939b4b9df1687a5a94fc8c57debffc4e3a00ba98c395f076077e9429",
-    "boundary": "21e95cff2466e9ca42fa0455557afc3cfa7df905a8bbff2849e4baab03d1be0e",
-    "labels": "85d64c1c9df87f223af0d282582748cd91d185fe211bc2373fb26b9bcc108f95",
-    "markdown": "a03046bbde9fb0cd804dc1b71d7302172fc5b74b7b95ceb3b822d2750ee13eae",
-    "series": "fc4a8fede1c6afe9c5927bf8ed2c35c6448e6577c109f9e9c06b436e5ce52fba",
-    "compare": "a15f55148c1016a1ebe10918efabb58daccce9e3debd905ed3236f469e0282d6",
-}
+FROZEN = ("healthy", "issue", "boundary", "labels", "markdown", "series", "compare")
+frozen_output.declare("acknowledgment_report", FROZEN)  # Captured from ack/4-1a; only the root is replaced.
 
 
 class AcknowledgmentReportTests(unittest.TestCase):
@@ -84,8 +78,10 @@ class AcknowledgmentReportTests(unittest.TestCase):
 
     def test_01_byte_baselines(self):
         """Fault: omission or an empty list changes existing report, series, compare or Markdown bytes."""
-        for name, out in self.baseline_outputs():
-            self.assertEqual(hashlib.sha256(out.replace(str(self.root), "<TMP>").encode()).hexdigest(), BASELINES[name], name)
+        outputs = dict(self.baseline_outputs())
+        self.assertEqual(sorted(outputs), sorted(FROZEN))
+        frozen_output.check_all(self, "acknowledgment_report", FROZEN,
+                                [outputs[name].replace(str(self.root), "<TMP>") for name in FROZEN])
         for issues, name in (((), "healthy"), ((ISSUE,), "issue")):
             self.put(issues=issues); self.parsed([])
             for extra in (["--acknowledgments", str(self.ack)],
@@ -93,7 +89,7 @@ class AcknowledgmentReportTests(unittest.TestCase):
                 code, out, err = self.cli(extra=extra)
                 self.assertEqual((code, err), (0, ""))
                 if "markdown" not in extra:
-                    self.assertEqual(hashlib.sha256(out.replace(str(self.root), "<TMP>").encode()).hexdigest(), BASELINES[name])
+                    frozen_output.check(self, "acknowledgment_report", name, out.replace(str(self.root), "<TMP>"))
                 else:
                     self.assertEqual(out, self.cli(extra=["--format", "markdown"])[1])
 

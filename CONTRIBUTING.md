@@ -6,6 +6,10 @@
 - Tests and fixtures are synthetic. Never commit real logs, fixtures derived from real logs,
   generated databases or reports, personal paths, private project names or email addresses.
   Keep outputs in `data/`, which Git ignores.
+- Frozen outputs live as files under `tests/expected/<module>/`, read through
+  `tests/frozen_output.py`. A change that alters one must change that file in the same commit; the
+  diff of the file is what the reviewer reads. Never regenerate an expected file to make a test pass
+  without reading that diff.
 - Before pushing, run `python3 tools/check_public.py --terms <file outside the repo>` (0 clean,
   1 findings, 2 could not check; where no list is available, pass `--no-terms` instead) and
   `bash tools/check_secrets.sh`. List reviewed Gitleaks exceptions by fingerprint in

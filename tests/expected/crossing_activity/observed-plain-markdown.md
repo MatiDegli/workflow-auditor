@@ -1,0 +1,190 @@
+# Workflow accounting
+
+Status: ready. Registered sources only; estimates are not billing.
+
+UTC window: [2026-10-20T10:00:00+00:00, 2026-10-20T12:00:00+00:00). Unbounded endpoints are null.
+
+Activity method: observed_own_intervals_v1. Parallel agents add to agent-hours.
+Agent-hours: 2.000000; known subtotal: 2.000000.
+Project activity hours: 2.000000; parallelism: 1.000000.
+
+| Group | Events | Agent-hours | Input tokens | Output tokens | List estimate | List estimate / agent-hour |
+| --- | ---: | ---: | ---: | ---: | --- | --- |
+| repo=repo, provider=test, role=builder | 2 | 2.000000 | 200 | 40 | test_units 0.000262–0.000262 | test_units 0.000131–0.000131 |
+
+List estimates:
+
+- test_units: 0.000262–0.000262; per agent-hour: 0.000131–0.000131.
+- Unpriced events: 0; zero-usage events priced at 0: 0.
+- Aggregates/agents without activity evidence: 0.
+- Omitted by time/boundary/filter: {"outside_window": 0, "unknown_time": 0, "aggregate_crosses_boundary": 0, "filters": 0}.
+- Unavailable primary sources: 0; source issues: 0; conflicts: 0; copied responses reattributed: 0.
+- Copies that disagree on speed or geo, unpriced: 0.
+- Group activity totals additive for this selection: True. Use the global summary when false.
+
+For field-level coverage and provenance, use the JSON report.
+
+# Workflow accounting by period
+
+Zone: UTC; every 1h. Registered sources only; estimates are not billing.
+
+UTC range: [2026-10-20T10:00:00+00:00, 2026-10-20T12:00:00+00:00). Each period is the report over that window; edge periods are clipped to the range.
+
+| Group | Local start | Status | Events | Agent-hours | Input tokens | Output tokens | List estimate |
+| --- | --- | --- | ---: | ---: | ---: | ---: | --- |
+| repo=repo, provider=test, role=builder | 2026-10-20T10:00:00+00:00 | ready | 1 | 1.000000 | 100 | 20 | test_units 0.000131–0.000131 |
+| repo=repo, provider=test, role=builder | 2026-10-20T11:00:00+00:00 | ready | 1 | 1.000000 | 100 | 20 | test_units 0.000131–0.000131 |
+
+`*` marks a period clipped to the range.
+For field-level coverage and provenance, use the JSON series report.
+
+# Workflow accounting by period
+
+Zone: UTC; every 1h. Registered sources only; estimates are not billing.
+
+UTC range: [2026-10-20T10:00:00+00:00, 2026-10-20T12:00:00+00:00). Each period is the report over that window; edge periods are clipped to the range.
+
+| Local start | Status | Events | Agent-hours | Input tokens | Output tokens | List estimate |
+| --- | --- | ---: | ---: | ---: | ---: | --- |
+| 2026-10-20T10:00:00+00:00 | ready | 1 | 1.000000 | 100 | 20 | test_units 0.000131–0.000131 |
+| 2026-10-20T11:00:00+00:00 | ready | 1 | 1.000000 | 100 | 20 | test_units 0.000131–0.000131 |
+
+`*` marks a period clipped to the range.
+For field-level coverage and provenance, use the JSON series report.
+
+# Period comparison
+
+## Before
+
+# Workflow accounting
+
+Status: ready. Registered sources only; estimates are not billing.
+
+UTC window: [2026-10-20T10:00:00+00:00, 2026-10-20T11:00:00+00:00). Unbounded endpoints are null.
+
+Activity method: observed_own_intervals_v1. Parallel agents add to agent-hours.
+Agent-hours: 1.000000; known subtotal: 1.000000.
+Project activity hours: 1.000000; parallelism: 1.000000.
+
+| Group | Events | Agent-hours | Input tokens | Output tokens | List estimate | List estimate / agent-hour |
+| --- | ---: | ---: | ---: | ---: | --- | --- |
+| repo=repo, provider=test, role=builder | 1 | 1.000000 | 100 | 20 | test_units 0.000131–0.000131 | test_units 0.000131–0.000131 |
+
+List estimates:
+
+- test_units: 0.000131–0.000131; per agent-hour: 0.000131–0.000131.
+- Unpriced events: 0; zero-usage events priced at 0: 0.
+- Aggregates/agents without activity evidence: 0.
+- Omitted by time/boundary/filter: {"outside_window": 1, "unknown_time": 0, "aggregate_crosses_boundary": 0, "filters": 0}.
+- Unavailable primary sources: 0; source issues: 0; conflicts: 0; copied responses reattributed: 0.
+- Copies that disagree on speed or geo, unpriced: 0.
+- Group activity totals additive for this selection: True. Use the global summary when false.
+
+For field-level coverage and provenance, use the JSON report.
+
+## After
+
+# Workflow accounting
+
+Status: ready. Registered sources only; estimates are not billing.
+
+UTC window: [2026-10-20T11:00:00+00:00, 2026-10-20T12:00:00+00:00). Unbounded endpoints are null.
+
+Activity method: observed_own_intervals_v1. Parallel agents add to agent-hours.
+Agent-hours: 1.000000; known subtotal: 1.000000.
+Project activity hours: 1.000000; parallelism: 1.000000.
+
+| Group | Events | Agent-hours | Input tokens | Output tokens | List estimate | List estimate / agent-hour |
+| --- | ---: | ---: | ---: | ---: | --- | --- |
+| repo=repo, provider=test, role=builder | 1 | 1.000000 | 100 | 20 | test_units 0.000131–0.000131 | test_units 0.000131–0.000131 |
+
+List estimates:
+
+- test_units: 0.000131–0.000131; per agent-hour: 0.000131–0.000131.
+- Unpriced events: 0; zero-usage events priced at 0: 0.
+- Aggregates/agents without activity evidence: 0.
+- Omitted by time/boundary/filter: {"outside_window": 1, "unknown_time": 0, "aggregate_crosses_boundary": 0, "filters": 0}.
+- Unavailable primary sources: 0; source issues: 0; conflicts: 0; copied responses reattributed: 0.
+- Copies that disagree on speed or geo, unpriced: 0.
+- Group activity totals additive for this selection: True. Use the global summary when false.
+
+For field-level coverage and provenance, use the JSON report.
+
+Activity-normalized consumption; outcome efficiency requires accepted-result evidence.
+
+# Workflow accounting
+
+Status: ready. Registered sources only; estimates are not billing.
+
+UTC window: [2026-10-20T10:00:00+00:00, 2026-10-20T12:00:00+00:00). Unbounded endpoints are null.
+
+Activity method: observed_own_intervals_v1. Parallel agents add to agent-hours.
+Agent-hours: 0.000000; known subtotal: 0.000000.
+Project activity hours: 0.000000; parallelism: unknown.
+
+| Group | Events | Agent-hours | Input tokens | Output tokens | List estimate | List estimate / agent-hour |
+| --- | ---: | ---: | ---: | ---: | --- | --- |
+
+List estimates:
+
+- no events.
+- Unpriced events: 0; zero-usage events priced at 0: 0.
+- Aggregates/agents without activity evidence: 0.
+- Omitted by time/boundary/filter: {"outside_window": 0, "unknown_time": 0, "aggregate_crosses_boundary": 0, "filters": 0}.
+- Unavailable primary sources: 0; source issues: 0; conflicts: 0; copied responses reattributed: 0.
+- Copies that disagree on speed or geo, unpriced: 0.
+- Group activity totals additive for this selection: True. Use the global summary when false.
+
+For field-level coverage and provenance, use the JSON report.
+
+# Workflow accounting
+
+Status: ready_with_missing_metrics. Registered sources only; estimates are not billing.
+
+UTC window: [2026-10-20T10:00:00+00:00, 2026-10-20T12:00:00+00:00). Unbounded endpoints are null.
+
+Activity method: observed_own_intervals_v1. Parallel agents add to agent-hours.
+Agent-hours: unknown; known subtotal: 0.000000.
+Project activity hours: unknown; parallelism: unknown.
+
+| Group | Events | Agent-hours | Input tokens | Output tokens | List estimate | List estimate / agent-hour |
+| --- | ---: | ---: | ---: | ---: | --- | --- |
+| repo=repo, provider=test, role=builder | 1 | unknown | 100 | 20 | test_units 0.000131–0.000131 | test_units unknown–unknown |
+
+List estimates:
+
+- test_units: 0.000131–0.000131; per agent-hour: unknown–unknown.
+- Unpriced events: 0; zero-usage events priced at 0: 0.
+- Aggregates/agents without activity evidence: 1.
+- Omitted by time/boundary/filter: {"outside_window": 0, "unknown_time": 0, "aggregate_crosses_boundary": 0, "filters": 0}.
+- Unavailable primary sources: 0; source issues: 0; conflicts: 0; copied responses reattributed: 0.
+- Copies that disagree on speed or geo, unpriced: 0.
+- Group activity totals additive for this selection: False. Use the global summary when false.
+
+For field-level coverage and provenance, use the JSON report.
+
+# Workflow accounting
+
+Status: partial. Registered sources only; estimates are not billing.
+
+UTC window: [2026-10-20T10:00:00+00:00, 2026-10-20T12:00:00+00:00). Unbounded endpoints are null.
+
+Activity method: observed_own_intervals_v1. Parallel agents add to agent-hours.
+Agent-hours: unknown; known subtotal: 1.000000.
+Project activity hours: unknown; parallelism: unknown.
+
+| Group | Events | Agent-hours | Input tokens | Output tokens | List estimate | List estimate / agent-hour |
+| --- | ---: | ---: | ---: | ---: | --- | --- |
+| repo=repo, provider=test, role=builder | 1 | unknown | None | None | test_units 0.000131–0.000131 | test_units unknown–unknown |
+
+List estimates:
+
+- test_units: 0.000131–0.000131; per agent-hour: unknown–unknown.
+- Unpriced events: 0; zero-usage events priced at 0: 0.
+- Aggregates/agents without activity evidence: 0.
+- Omitted by time/boundary/filter: {"outside_window": 0, "unknown_time": 0, "aggregate_crosses_boundary": 0, "filters": 0}.
+- Unavailable primary sources: 0; source issues: 1; conflicts: 0; copied responses reattributed: 0.
+- Copies that disagree on speed or geo, unpriced: 0.
+- Group activity totals additive for this selection: False. Use the global summary when false.
+
+For field-level coverage and provenance, use the JSON report.

@@ -1,6 +1,5 @@
 from dataclasses import replace
 from unittest import mock
-import hashlib
 import json
 import unittest
 
@@ -8,25 +7,20 @@ from workflow_auditor import cli, query
 from workflow_auditor.adapters import ingest
 from workflow_auditor.labels import Labels
 from workflow_auditor.query import report, series
+import frozen_output
 import test_acknowledgment_report as fixtures
-from test_acknowledgment_report import BASELINES as REPORT_BYTES, ISSUE, MARKER
+from test_acknowledgment_report import ISSUE, MARKER
 from test_crossing_activity import START, BOOK, LABELS, point, aggregate
 
-BASELINES = {  # Captured through cli.main before code changes; only the temporary root is replaced.
-    "healthy-series-json": "a692a88220c9bb49a5567a57e26ee102014fe4f0f4eb39cfe98d1398a9c3b419",
-    "healthy-series-markdown": "8c8d033a5d6199af2abfe6c531b7c196b85b1127d8debaed57c0a3de988eed27",
-    "healthy-report-markdown": "d7344e2d9c4e643210ac04b60f2be268c9a1e449e0539739b8f1d245dcf1d2f4",
-    "issue-series-json": "fc4a8fede1c6afe9c5927bf8ed2c35c6448e6577c109f9e9c06b436e5ce52fba",
-    "issue-series-markdown": "90e8c951a9c3215b71033a1656b3665613950b5871a715e238439068f500c848",
-    "labels-series-json": "b81fea8369e012b615127dd34693f127abbf10523d9ec4d7e0babc29f1f4bcee",
-    "labels-series-markdown": "c0fa7c9d425f52eb4d6de4dd514a3255500bc33ff4aff73c396a7e5fe183d2c8",
-    "labels-report-markdown": "f8c69dbab18aacb4993095a2a908a648657c8be30976b9aa6d45d13dff7fb748",
-    "boundary-series-json": "b84437918e997273e13b30b43fe78e98872809f20c547e1a8e81fff4281dff90",
-    "boundary-series-markdown": "8252d5e8e422ec515a04c9326b0457fab77ecc79138b55f9640817b5d6fe9804",
-    "boundary-report-markdown": "a86c01ccfc7975b6592045e413e3fa16840961a08782d8911b0df01dc39b7bd9",
-    "retained-series-json": "0bfa3ca9a731cd9cd882ee15a99b973fb253596314d03f4d790bfcb238ad4f0f",
-    "retained-series-markdown": "b886f85ceec0c6061e7b5115e8de0d58dbbf3393286a076e760600f83fc50c3f",
-}
+FROZEN = tuple(f"{name}-{command}-{fmt}" for name, command, fmt in (
+    ("healthy", "series", "json"), ("healthy", "series", "markdown"), ("healthy", "report", "markdown"),
+    ("issue", "series", "json"), ("issue", "series", "markdown"), ("issue", "report", "markdown"),
+    ("labels", "series", "json"), ("labels", "series", "markdown"), ("labels", "report", "markdown"),
+    ("boundary", "series", "json"), ("boundary", "series", "markdown"), ("boundary", "report", "markdown"),
+    ("retained", "series", "json"), ("retained", "series", "markdown")))
+COMPARE = "compare-json"
+# Captured through cli.main before code changes; only the temporary root is replaced.
+frozen_output.declare("acknowledgment_reporting", (*FROZEN, COMPARE))
 
 
 class AcknowledgmentReportingTests(unittest.TestCase):
@@ -55,14 +49,17 @@ class AcknowledgmentReportingTests(unittest.TestCase):
                 code, out, err = self.cli(command, [*labels, *(["--every", "1h"] if command == "series" else []),
                                                    "--format", fmt, *extra])
                 self.assertEqual((code, err), (0, ""))
-                yield f"{name}-{command}-{fmt}", hashlib.sha256(out.replace(str(self.root), "<TMP>").encode()).hexdigest()
+                yield f"{name}-{command}-{fmt}", out.replace(str(self.root), "<TMP>")
 
     def test_01_byte_baselines(self):
         """Fault: unconditional acknowledgment fields change omission or empty-list bytes."""
-        expected = {**BASELINES, "issue-report-markdown": REPORT_BYTES["markdown"]}
-        self.assertEqual(dict(self.baseline_outputs()), expected)
+        self.check_frozen(dict(self.baseline_outputs()))
         self.parsed([])
-        self.assertEqual(dict(self.baseline_outputs(["--acknowledgments", str(self.ack)])), expected)
+        self.check_frozen(dict(self.baseline_outputs(["--acknowledgments", str(self.ack)])))
+
+    def check_frozen(self, outputs):
+        self.assertEqual(sorted(outputs), sorted(FROZEN))
+        frozen_output.check_all(self, "acknowledgment_reporting", FROZEN, [outputs[label] for label in FROZEN])
 
     def test_02_period_equivalence(self):
         """Fault: per-period gates, groups, label selection or global counts diverge from report."""
@@ -213,7 +210,7 @@ class AcknowledgmentReportingTests(unittest.TestCase):
                  "--after-start", "2026-10-20T11:00:00Z", "--after-end", "2026-10-20T12:00:00Z"]
         code, text, err = self.cli("compare", extra)
         self.assertEqual((code, err), (0, ""))
-        self.assertEqual(hashlib.sha256(text.replace(str(self.root), "<TMP>").encode()).hexdigest(), REPORT_BYTES["compare"])
+        frozen_output.check(self, "acknowledgment_reporting", COMPARE, text.replace(str(self.root), "<TMP>"))
         code, text, err = self.cli("compare", [*extra, "--acknowledgments", str(self.ack)])
         self.assertEqual((code, text), (2, "")); self.assertIn("unrecognized arguments: --acknowledgments", err)
 

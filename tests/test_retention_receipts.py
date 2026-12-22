@@ -2,12 +2,12 @@ from contextlib import redirect_stdout
 from copy import deepcopy
 from pathlib import Path
 from unittest import mock
-import hashlib
 import io
 import json
 import tempfile
 import unittest
 
+import frozen_output
 from workflow_auditor.adapters import ingest, parse
 from workflow_auditor.cli import main
 from workflow_auditor.model import Event, Tokens
@@ -69,6 +69,18 @@ def normalized():
                  'reviewer', 'fixture', Tokens(10, 0, 0, 2), 'point', at=1792490400).data()
 
 
+# Labels of the eight outputs of serializations(), in its loop order.
+SERIALIZATIONS = tuple(f'{command}-{kind}{fmt}' for command in ('report', 'series') for kind in ('', 'labels-')
+                       for fmt in ('json', 'markdown'))
+frozen_output.declare('retention_receipts', SERIALIZATIONS)
+
+
+def check_serializations(case, module, root):
+    """Compare the eight serializations of `root` with the files of `module`, label by label."""
+    outputs = serializations(root)
+    frozen_output.check_all(case, module, SERIALIZATIONS, outputs)
+
+
 def serializations(root):
     path = root/'normalized.jsonl'
     path.write_text(json.dumps(normalized())+'\n')
@@ -89,7 +101,7 @@ def serializations(root):
                 out = io.StringIO()
                 with redirect_stdout(out):
                     assert main(args) == 0
-                outputs.append(hashlib.sha256(out.getvalue().encode()).hexdigest())
+                outputs.append(out.getvalue())
     return outputs
 
 
@@ -458,12 +470,4 @@ class ReceiptTests(unittest.TestCase):
     def test_12_main_serialization(self):
         """Fault: provenance changes healthy main report/series JSON/Markdown bytes with or without labels."""
         # Frozen from main 6e88c7f, before implementation, in loop order of serializations().
-        expected = ['d35a6b95c1bb0693e4c2f31526572cc4adad51cfdc5acd17d1522b2fe62045be',
-                    'ba03d8fb8f226bac0b96e4a1beb76fab3924fe1943937a9f64c3b704b7ced65a',
-                    'aaa61eaa28545485be52fca5ef81a6d5c4fe30ef36cd86df914789b0a1470582',
-                    'b5d7a5033d2e10ac601ad59599980642cf858732819000f515d0c0758fe87581',
-                    'e4682cec058f750e2cdb606cb7929c23e17c63663f66d61c93f8bce64619e031',
-                    '400350a083aae8e6198e27d93e07e2c9205360f808222afb8b41b5b64d55e47d',
-                    '21722c49e94384e5a6ac121c705d4e21dba6903bc928c7e2cdbb79dce941d78a',
-                    'f13cb1495090b43eaf6ab1ed2a8c2cd48a53bbae012541bcc95d14829d0e84c7']
-        self.assertEqual(serializations(self.root), expected)
+        check_serializations(self, 'retention_receipts', self.root)

@@ -2,18 +2,21 @@ from contextlib import redirect_stderr
 from pathlib import Path
 from unittest import mock
 import io
-import hashlib
 import json
 import tempfile
 import unittest
 
+import frozen_output
 from workflow_auditor.adapters import ingest, validate_config
 from workflow_auditor.cli import main
 from workflow_auditor.labels import read_labels
 from workflow_auditor.query import Selection, report, series
 from workflow_auditor.retention import captured_file, exclusion_proven, root_states
 from workflow_auditor.store import Store
-from test_retention_receipts import normalized, serializations
+from test_retention_receipts import SERIALIZATIONS, check_serializations, normalized
+
+IMPORTED_RECEIPTS = ('normalized', 'router')  # Frozen from 83ba300 CLI bytes; only the root is replaced.
+frozen_output.declare('retention_lifecycle', [*SERIALIZATIONS, *(f'imported-receipt-{kind}' for kind in IMPORTED_RECEIPTS)])
 
 
 class LifecycleTests(unittest.TestCase):
@@ -265,15 +268,7 @@ class LifecycleTests(unittest.TestCase):
 
     def test_12_unchanged_bytes(self):
         """Fault: healthy JSON/Markdown report/series bytes drift from the frozen post-label baseline."""
-        self.assertEqual(serializations(self.root), [
-            'd35a6b95c1bb0693e4c2f31526572cc4adad51cfdc5acd17d1522b2fe62045be',
-            'ba03d8fb8f226bac0b96e4a1beb76fab3924fe1943937a9f64c3b704b7ced65a',
-            'aaa61eaa28545485be52fca5ef81a6d5c4fe30ef36cd86df914789b0a1470582',
-            'b5d7a5033d2e10ac601ad59599980642cf858732819000f515d0c0758fe87581',
-            'e4682cec058f750e2cdb606cb7929c23e17c63663f66d61c93f8bce64619e031',
-            '400350a083aae8e6198e27d93e07e2c9205360f808222afb8b41b5b64d55e47d',
-            '21722c49e94384e5a6ac121c705d4e21dba6903bc928c7e2cdbb79dce941d78a',
-            'f13cb1495090b43eaf6ab1ed2a8c2cd48a53bbae012541bcc95d14829d0e84c7'])
+        check_serializations(self, 'retention_lifecycle', self.root)
 
     def test_13_pattern_validation(self):
         """Fault: an unusable discovery pattern opens a database and leaves import running."""
@@ -298,9 +293,7 @@ class LifecycleTests(unittest.TestCase):
         """Fault S1: receipt checks change present-file reports; hashes frozen from 83ba300 CLI bytes."""
         from contextlib import redirect_stdout
         from workflow_auditor.retention import ADAPTER_VERSIONS
-        for kind, expected in (
-                ('normalized', 'd35a6b95c1bb0693e4c2f31526572cc4adad51cfdc5acd17d1522b2fe62045be'),
-                ('router', '5b4af0f79b78c476bcdafaef98327346846653aaa0418d18224ad2b36eb54250')):
+        for kind in IMPORTED_RECEIPTS:
             if kind == 'router':
                 self.source.update(kind=kind, accounting_role='primary')
                 self.write([{'requestId': 'q', 'model': 'm', 'provider': 3, 'inputTokens': 1, 'outputTokens': 1}])
@@ -310,8 +303,8 @@ class LifecycleTests(unittest.TestCase):
                 output = io.StringIO()
                 with redirect_stdout(output):
                     self.assertEqual(main(['report', '--db', str(self.root/'test.sqlite')]), 0)
-                encoded = output.getvalue().replace(str(self.root), '{root}').encode()
-                self.assertEqual(hashlib.sha256(encoded).hexdigest(), expected)
+                text = output.getvalue().replace(str(self.root), '{root}')
+                frozen_output.check(self, 'retention_lifecycle', f'imported-receipt-{kind}', text)
 
     def test_16_unavailable_receipt(self):
         """Fault R2: limiting checks to rotated/tagged rows hides an unavailable receipt problem."""

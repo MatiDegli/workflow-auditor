@@ -1,10 +1,10 @@
 from dataclasses import replace
 from pathlib import Path
-import hashlib
 import json
 import tempfile
 import unittest
 
+import frozen_output
 from workflow_auditor.cli import markdown
 from workflow_auditor.labels import Label, Labels, Rule
 from workflow_auditor.model import Event, Tokens
@@ -292,17 +292,17 @@ class CrossingActivityTests(unittest.TestCase):
                 self.put([point()], issues=[{'code': 'invalid_json'}])
                 results.append(report(self.store, s))
                 encoded = [json.dumps(results, indent=2), '\n'.join(markdown(r) for r in results)]
-                yield tuple(hashlib.sha256(v.replace(str(self.root), '<TMP>').encode()).hexdigest() for v in encoded)
+                yield tuple(v.replace(str(self.root), '<TMP>') for v in encoded)
                 self.put([point(), point('later', at=START+3700, activity_start=START+3600, activity_end=START+7200)])
 
     def test_13_no_crossing_baselines(self):
         """Fault: unrelated JSON/Markdown changes, including labels, grouping, series and compare."""
-        self.assertEqual(list(self.baseline_outputs()), BASELINES)
+        outputs = list(self.baseline_outputs())
+        self.assertEqual([len(texts) for texts in outputs], [2] * len(BASELINES))
+        frozen_output.check_all(self, 'crossing_activity', FROZEN, [text for texts in outputs for text in texts])
 
 
-BASELINES = [  # Captured from unchanged main before implementation.
-    ('fb86d61b69bf5802ee0229031b6959a22739dfca3d301311cf10e11601174d4d', 'e5a0911e2e484c971f1142f798388c338e4ba29db445aa2b7b44453e1a75457c'),
-    ('e99146e2ea1f290cc208b2c8e827340eda6f891cfc73cde5d80f47f0c884d358', '2832044caf73cdddf4a53d4868086e494c8019c03f40ee2c61c0e48e054b4383'),
-    ('87928eb76665a1d799d78a0aa0e54a693f2c633e4b22766d7be551c1ec8bdbfa', 'be1a9e72f5379e177f1957c095738a8b738b144c3f82c06994262d8359b69cbb'),
-    ('30a3c361ce96e9ba5cb0cf95eaa7088a3c6a41a7333e7c82a0ddf3669bbf5edd', 'c50aac662de8bcb39857596d664584b1a600bb001350921bf87c0be8cc227864'),
-]
+BASELINES = ('observed-plain', 'observed-labeled', 'buckets-plain', 'buckets-labeled')
+# Captured from unchanged main before implementation; per baseline, the JSON then the Markdown text.
+FROZEN = [f'{stem}-{fmt}' for stem in BASELINES for fmt in ('json', 'markdown')]
+frozen_output.declare('crossing_activity', FROZEN)

@@ -1,0 +1,115 @@
+{
+  "schema": "workflow_auditor.report.v1",
+  "status": "ready_with_missing_metrics",
+  "selection": {
+    "since_utc_epoch": 1792490400.0,
+    "until_exclusive_utc_epoch": 1792494000.0,
+    "since_utc": "2026-10-20T10:00:00+00:00",
+    "until_exclusive_utc": "2026-10-20T11:00:00+00:00",
+    "repos": [],
+    "providers": [],
+    "roles": [],
+    "agents": [],
+    "models": [],
+    "include_descendants": false
+  },
+  "coverage": {
+    "scope": "registered source roots only; not a global provider census",
+    "registrations": 1,
+    "source_files": 1,
+    "unavailable_primary_sources": 0,
+    "corroborating_sources_excluded_from_sums": 0,
+    "omitted": {
+      "outside_window": 0,
+      "unknown_time": 0,
+      "aggregate_crosses_boundary": 1,
+      "filters": 0
+    },
+    "conflicts": [],
+    "source_issues": [],
+    "copied_responses_reattributed": 0,
+    "speed_geo_mismatches": [],
+    "hierarchy_issues": [],
+    "import_state": {
+      "state": "complete"
+    },
+    "aggregate_detail_overlaps": [],
+    "withheld_overlap_events": 0,
+    "rate_denominators_complete": false,
+    "unclassified_role_events": 0,
+    "unattributed_repo_events": 0
+  },
+  "price_basis": {
+    "as_of": null,
+    "source": null,
+    "revaluation_override": false,
+    "is_billing": false
+  },
+  "summary": {
+    "events": 0,
+    "event_units": {},
+    "agents": 0,
+    "runs": 0,
+    "tokens": {
+      "input_total": null,
+      "cache_read": null,
+      "cache_write": null,
+      "output_total": null,
+      "reasoning": null
+    },
+    "known_token_subtotals": {
+      "input_total": 0,
+      "cache_read": 0,
+      "cache_write": 0,
+      "output_total": 0,
+      "reasoning": 0
+    },
+    "events_missing_token_fields": {
+      "input_total": 0,
+      "cache_read": 0,
+      "cache_write": 0,
+      "output_total": 0,
+      "reasoning": 0
+    },
+    "activity": {
+      "method": "observed_own_intervals_v1",
+      "bucket_seconds": null,
+      "estimated": false,
+      "known_agent_hours": 0.0,
+      "agent_hours": null,
+      "project_active_hours": null,
+      "known_project_active_hours": 0.0,
+      "agents_with_activity": 0,
+      "agents_or_aggregates_missing_activity": [
+        "root"
+      ],
+      "parallelism": null
+    },
+    "input_tokens_per_agent_hour": null,
+    "output_tokens_per_agent_hour": null,
+    "cache_read_fraction": null,
+    "list_estimates": [],
+    "unpriced_events": 0,
+    "zero_usage_events": 0,
+    "cli_recorded_usd_estimate": {
+      "known_total": "0",
+      "events": 0,
+      "complete_for_selection": false
+    },
+    "billed_cash": null,
+    "subscription_quota_deduction": null,
+    "accepted_outcomes": null,
+    "cost_per_accepted_outcome": null
+  },
+  "groups": [],
+  "group_activity_totals_are_additive": false,
+  "provider_attribution": [],
+  "notes": [
+    "Parallel agents add to agent-hours; each agent's overlapping intervals are merged.",
+    "Parent-inclusive wall durations are never imported as own active work.",
+    "Request buckets estimate activity, not human work or measured CPU time.",
+    "Activity breakdowns may overlap within one agent bucket (models, providers, roles or repos); use the recomputed global summary.",
+    "Aggregates crossing a date boundary are withheld, never prorated.",
+    "List estimates, CLI estimates, cash and subscription quota are separate measures."
+  ]
+}

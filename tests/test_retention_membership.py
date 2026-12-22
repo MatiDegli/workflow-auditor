@@ -5,12 +5,15 @@ import os
 import tempfile
 import unittest
 
+import frozen_output
 from workflow_auditor.adapters import discover, ingest
 from workflow_auditor.model import identifier
 from workflow_auditor.query import Selection, report
 from workflow_auditor.retention import glob_file, lexical, membership, root_states
 from workflow_auditor.store import Store
-from test_retention_receipts import normalized, serializations
+from test_retention_receipts import SERIALIZATIONS, check_serializations, normalized
+
+frozen_output.declare('retention_membership', SERIALIZATIONS)
 
 
 class MembershipTests(unittest.TestCase):
@@ -253,15 +256,7 @@ class MembershipTests(unittest.TestCase):
 
     def test_12_unchanged_bytes(self):
         """Fault: unaffected report/series JSON/Markdown bytes or label grouping drift."""
-        expected = ['d35a6b95c1bb0693e4c2f31526572cc4adad51cfdc5acd17d1522b2fe62045be',
-                    'ba03d8fb8f226bac0b96e4a1beb76fab3924fe1943937a9f64c3b704b7ced65a',
-                    'aaa61eaa28545485be52fca5ef81a6d5c4fe30ef36cd86df914789b0a1470582',
-                    'b5d7a5033d2e10ac601ad59599980642cf858732819000f515d0c0758fe87581',
-                    'e4682cec058f750e2cdb606cb7929c23e17c63663f66d61c93f8bce64619e031',
-                    '400350a083aae8e6198e27d93e07e2c9205360f808222afb8b41b5b64d55e47d',
-                    '21722c49e94384e5a6ac121c705d4e21dba6903bc928c7e2cdbb79dce941d78a',
-                    'f13cb1495090b43eaf6ab1ed2a8c2cd48a53bbae012541bcc95d14829d0e84c7']
-        self.assertEqual(serializations(self.root), expected)
+        check_serializations(self, 'retention_membership', self.root)
 
     def test_13_failed_retired_import(self):
         self.edit(exclude=['a.*']); original = self.row()

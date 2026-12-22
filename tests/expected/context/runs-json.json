@@ -1,0 +1,157 @@
+{
+  "schema": "workflow_auditor.runs.v1",
+  "status": "ready_with_missing_metrics",
+  "selection": {
+    "since_utc_epoch": null,
+    "until_exclusive_utc_epoch": null,
+    "since_utc": null,
+    "until_exclusive_utc": null,
+    "repos": [],
+    "providers": [],
+    "roles": [],
+    "agents": [],
+    "models": [],
+    "include_descendants": false
+  },
+  "price_basis": {
+    "as_of": "2026-10-22",
+    "source": "synthetic test rates, not a provider price",
+    "revaluation_override": false,
+    "is_billing": false
+  },
+  "runs": 4,
+  "runs_without_priced_events": 1,
+  "unpriced_events": 1,
+  "omitted": {
+    "outside_window": 0,
+    "unknown_time": 0,
+    "aggregate_crosses_boundary": 0,
+    "filters": 0
+  },
+  "rankings": [
+    {
+      "unit": "u1",
+      "ranked_runs": 2,
+      "runs_with_unpriced_events": 0,
+      "complete": false,
+      "total": {
+        "known_min": "4",
+        "known_max": "6"
+      },
+      "percentiles": {
+        "p50": {
+          "known_min": "2",
+          "known_max": "2"
+        },
+        "p90": {
+          "known_min": "2",
+          "known_max": "4"
+        },
+        "p99": {
+          "known_min": "2",
+          "known_max": "4"
+        }
+      },
+      "costliest_tenth": {
+        "runs": 1,
+        "known_min": "2",
+        "known_max": "4",
+        "share_min": "0.3333333333333333333333333333",
+        "share_max": "1"
+      },
+      "top": [
+        {
+          "rank": 1,
+          "run": "plain",
+          "repos": [
+            "repo"
+          ],
+          "providers": [
+            "test"
+          ],
+          "models": [
+            "ranged"
+          ],
+          "events": 1,
+          "priced_events": 1,
+          "unpriced_events": 0,
+          "agent_hours": 0.16666666666666666,
+          "known_min": "2",
+          "known_max": "4"
+        },
+        {
+          "rank": 2,
+          "run": "run|1",
+          "repos": [
+            "repo"
+          ],
+          "providers": [
+            "test"
+          ],
+          "models": [
+            "exact"
+          ],
+          "events": 1,
+          "priced_events": 1,
+          "unpriced_events": 0,
+          "agent_hours": 0.16666666666666666,
+          "known_min": "2",
+          "known_max": "2"
+        }
+      ]
+    },
+    {
+      "unit": "u2",
+      "ranked_runs": 1,
+      "runs_with_unpriced_events": 0,
+      "complete": false,
+      "total": {
+        "known_min": "3",
+        "known_max": "3"
+      },
+      "percentiles": {
+        "p50": {
+          "known_min": "3",
+          "known_max": "3"
+        },
+        "p90": {
+          "known_min": "3",
+          "known_max": "3"
+        },
+        "p99": {
+          "known_min": "3",
+          "known_max": "3"
+        }
+      },
+      "costliest_tenth": {
+        "runs": 1,
+        "known_min": "3",
+        "known_max": "3",
+        "share_min": "1",
+        "share_max": "1"
+      },
+      "top": [
+        {
+          "rank": 1,
+          "run": "run-é",
+          "repos": [
+            "repo"
+          ],
+          "providers": [
+            "test"
+          ],
+          "models": [
+            "other"
+          ],
+          "events": 1,
+          "priced_events": 1,
+          "unpriced_events": 0,
+          "agent_hours": 0.16666666666666666,
+          "known_min": "3",
+          "known_max": "3"
+        }
+      ]
+    }
+  ],
+  "interpretation": "Runs ranked by known list estimate. List estimates are not billing; a run with unpriced events is ranked by a lower bound."
+}

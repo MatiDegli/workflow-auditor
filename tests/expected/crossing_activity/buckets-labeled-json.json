@@ -1,0 +1,1818 @@
+[
+  {
+    "schema": "workflow_auditor.report.v1",
+    "status": "ready",
+    "selection": {
+      "since_utc_epoch": 1792490400.0,
+      "until_exclusive_utc_epoch": 1792497600.0,
+      "since_utc": "2026-10-20T10:00:00+00:00",
+      "until_exclusive_utc": "2026-10-20T12:00:00+00:00",
+      "repos": [],
+      "providers": [],
+      "roles": [],
+      "agents": [],
+      "models": [],
+      "include_descendants": false,
+      "label": null
+    },
+    "coverage": {
+      "scope": "registered source roots only; not a global provider census",
+      "registrations": 1,
+      "source_files": 1,
+      "unavailable_primary_sources": 0,
+      "corroborating_sources_excluded_from_sums": 0,
+      "omitted": {
+        "outside_window": 0,
+        "unknown_time": 0,
+        "aggregate_crosses_boundary": 0,
+        "filters": 0
+      },
+      "labels": {
+        "file_sha256": "synthetic",
+        "labels": 2,
+        "unlabeled_events": 0,
+        "overlapping_events": 1,
+        "per_label": {
+          "task": 2,
+          "narrow": 0
+        }
+      },
+      "conflicts": [],
+      "source_issues": [],
+      "copied_responses_reattributed": 0,
+      "speed_geo_mismatches": [],
+      "hierarchy_issues": [],
+      "import_state": {
+        "state": "complete"
+      },
+      "aggregate_detail_overlaps": [],
+      "withheld_overlap_events": 0,
+      "rate_denominators_complete": true,
+      "unclassified_role_events": 0,
+      "unattributed_repo_events": 0
+    },
+    "price_basis": {
+      "as_of": null,
+      "source": null,
+      "revaluation_override": false,
+      "is_billing": false
+    },
+    "summary": {
+      "events": 2,
+      "event_units": {
+        "response": 2
+      },
+      "agents": 1,
+      "runs": 2,
+      "tokens": {
+        "input_total": 200,
+        "cache_read": 20,
+        "cache_write": 0,
+        "output_total": 40,
+        "reasoning": 0
+      },
+      "known_token_subtotals": {
+        "input_total": 200,
+        "cache_read": 20,
+        "cache_write": 0,
+        "output_total": 40,
+        "reasoning": 0
+      },
+      "events_missing_token_fields": {
+        "input_total": 0,
+        "cache_read": 0,
+        "cache_write": 0,
+        "output_total": 0,
+        "reasoning": 0
+      },
+      "activity": {
+        "method": "occupied_request_buckets_v1",
+        "bucket_seconds": 600,
+        "estimated": true,
+        "known_agent_hours": 0.3333333333333333,
+        "agent_hours": 0.3333333333333333,
+        "project_active_hours": 0.3333333333333333,
+        "known_project_active_hours": 0.3333333333333333,
+        "agents_with_activity": 1,
+        "agents_or_aggregates_missing_activity": [],
+        "parallelism": 1.0
+      },
+      "input_tokens_per_agent_hour": 600.0,
+      "output_tokens_per_agent_hour": 120.0,
+      "cache_read_fraction": 0.1,
+      "list_estimates": [
+        {
+          "unit": "test_units",
+          "known_min": "0.000262",
+          "known_max": "0.000262",
+          "priced_events": 2,
+          "complete_for_selection": true,
+          "per_agent_hour_min": "0.0007860000000000000786000000000",
+          "per_agent_hour_max": "0.0007860000000000000786000000000"
+        }
+      ],
+      "unpriced_events": 0,
+      "zero_usage_events": 0,
+      "cli_recorded_usd_estimate": {
+        "known_total": "2",
+        "events": 2,
+        "complete_for_selection": true
+      },
+      "billed_cash": null,
+      "subscription_quota_deduction": null,
+      "accepted_outcomes": null,
+      "cost_per_accepted_outcome": null
+    },
+    "groups": [
+      {
+        "group": {
+          "label": "task"
+        },
+        "events": 2,
+        "event_units": {
+          "response": 2
+        },
+        "agents": 1,
+        "runs": 2,
+        "tokens": {
+          "input_total": 200,
+          "cache_read": 20,
+          "cache_write": 0,
+          "output_total": 40,
+          "reasoning": 0
+        },
+        "known_token_subtotals": {
+          "input_total": 200,
+          "cache_read": 20,
+          "cache_write": 0,
+          "output_total": 40,
+          "reasoning": 0
+        },
+        "events_missing_token_fields": {
+          "input_total": 0,
+          "cache_read": 0,
+          "cache_write": 0,
+          "output_total": 0,
+          "reasoning": 0
+        },
+        "activity": {
+          "method": "occupied_request_buckets_v1",
+          "bucket_seconds": 600,
+          "estimated": true,
+          "known_agent_hours": 0.3333333333333333,
+          "agent_hours": 0.3333333333333333,
+          "project_active_hours": 0.3333333333333333,
+          "known_project_active_hours": 0.3333333333333333,
+          "agents_with_activity": 1,
+          "agents_or_aggregates_missing_activity": [],
+          "parallelism": 1.0
+        },
+        "input_tokens_per_agent_hour": 600.0,
+        "output_tokens_per_agent_hour": 120.0,
+        "cache_read_fraction": 0.1,
+        "list_estimates": [
+          {
+            "unit": "test_units",
+            "known_min": "0.000262",
+            "known_max": "0.000262",
+            "priced_events": 2,
+            "complete_for_selection": true,
+            "per_agent_hour_min": "0.0007860000000000000786000000000",
+            "per_agent_hour_max": "0.0007860000000000000786000000000"
+          }
+        ],
+        "unpriced_events": 0,
+        "zero_usage_events": 0,
+        "cli_recorded_usd_estimate": {
+          "known_total": "2",
+          "events": 2,
+          "complete_for_selection": true
+        },
+        "billed_cash": null,
+        "subscription_quota_deduction": null,
+        "accepted_outcomes": null,
+        "cost_per_accepted_outcome": null
+      }
+    ],
+    "group_activity_totals_are_additive": true,
+    "provider_attribution": [
+      [
+        "test",
+        "fixture"
+      ]
+    ],
+    "notes": [
+      "Parallel agents add to agent-hours; each agent's overlapping intervals are merged.",
+      "Parent-inclusive wall durations are never imported as own active work.",
+      "Request buckets estimate activity, not human work or measured CPU time.",
+      "Activity breakdowns may overlap within one agent bucket (models, providers, roles or repos); use the recomputed global summary.",
+      "Aggregates crossing a date boundary are withheld, never prorated.",
+      "List estimates, CLI estimates, cash and subscription quota are separate measures."
+    ]
+  },
+  {
+    "schema": "workflow_auditor.series.v1",
+    "every": "1h",
+    "tz": "UTC",
+    "since_utc": "2026-10-20T10:00:00+00:00",
+    "until_exclusive_utc": "2026-10-20T12:00:00+00:00",
+    "selection": {
+      "since_utc_epoch": 1792490400.0,
+      "until_exclusive_utc_epoch": 1792497600.0,
+      "since_utc": "2026-10-20T10:00:00+00:00",
+      "until_exclusive_utc": "2026-10-20T12:00:00+00:00",
+      "repos": [],
+      "providers": [],
+      "roles": [],
+      "agents": [],
+      "models": [],
+      "include_descendants": false,
+      "label": null
+    },
+    "price_basis": {
+      "as_of": null,
+      "source": null,
+      "revaluation_override": false,
+      "is_billing": false
+    },
+    "coverage": {
+      "scope": "registered source roots only; not a global provider census",
+      "registrations": 1,
+      "source_files": 1,
+      "unavailable_primary_sources": 0,
+      "corroborating_sources_excluded_from_sums": 0,
+      "omitted": {
+        "outside_window": 0,
+        "unknown_time": 0,
+        "aggregate_crosses_boundary": 0,
+        "filters": 0
+      },
+      "labels": {
+        "file_sha256": "synthetic",
+        "labels": 2,
+        "unlabeled_events": 0,
+        "overlapping_events": 1,
+        "per_label": {
+          "task": 2,
+          "narrow": 0
+        }
+      },
+      "conflicts": [],
+      "source_issues": [],
+      "copied_responses_reattributed": 0,
+      "speed_geo_mismatches": [],
+      "hierarchy_issues": [],
+      "import_state": {
+        "state": "complete"
+      },
+      "aggregate_detail_overlaps": [],
+      "withheld_overlap_events": 0,
+      "rate_denominators_complete": true,
+      "unclassified_role_events": 0,
+      "unattributed_repo_events": 0
+    },
+    "periods": [
+      {
+        "start_utc": "2026-10-20T10:00:00+00:00",
+        "end_utc": "2026-10-20T11:00:00+00:00",
+        "start_local": "2026-10-20T10:00:00+00:00",
+        "end_local": "2026-10-20T11:00:00+00:00",
+        "clipped": false,
+        "status": "ready",
+        "summary": {
+          "events": 1,
+          "event_units": {
+            "response": 1
+          },
+          "agents": 1,
+          "runs": 1,
+          "tokens": {
+            "input_total": 100,
+            "cache_read": 10,
+            "cache_write": 0,
+            "output_total": 20,
+            "reasoning": 0
+          },
+          "known_token_subtotals": {
+            "input_total": 100,
+            "cache_read": 10,
+            "cache_write": 0,
+            "output_total": 20,
+            "reasoning": 0
+          },
+          "events_missing_token_fields": {
+            "input_total": 0,
+            "cache_read": 0,
+            "cache_write": 0,
+            "output_total": 0,
+            "reasoning": 0
+          },
+          "activity": {
+            "method": "occupied_request_buckets_v1",
+            "bucket_seconds": 600,
+            "estimated": true,
+            "known_agent_hours": 0.16666666666666666,
+            "agent_hours": 0.16666666666666666,
+            "project_active_hours": 0.16666666666666666,
+            "known_project_active_hours": 0.16666666666666666,
+            "agents_with_activity": 1,
+            "agents_or_aggregates_missing_activity": [],
+            "parallelism": 1.0
+          },
+          "input_tokens_per_agent_hour": 600.0,
+          "output_tokens_per_agent_hour": 120.0,
+          "cache_read_fraction": 0.1,
+          "list_estimates": [
+            {
+              "unit": "test_units",
+              "known_min": "0.000131",
+              "known_max": "0.000131",
+              "priced_events": 1,
+              "complete_for_selection": true,
+              "per_agent_hour_min": "0.0007860000000000000314400000000",
+              "per_agent_hour_max": "0.0007860000000000000314400000000"
+            }
+          ],
+          "unpriced_events": 0,
+          "zero_usage_events": 0,
+          "cli_recorded_usd_estimate": {
+            "known_total": "1",
+            "events": 1,
+            "complete_for_selection": true
+          },
+          "billed_cash": null,
+          "subscription_quota_deduction": null,
+          "accepted_outcomes": null,
+          "cost_per_accepted_outcome": null
+        },
+        "groups": [
+          {
+            "group": {
+              "label": "task"
+            },
+            "events": 1,
+            "event_units": {
+              "response": 1
+            },
+            "agents": 1,
+            "runs": 1,
+            "tokens": {
+              "input_total": 100,
+              "cache_read": 10,
+              "cache_write": 0,
+              "output_total": 20,
+              "reasoning": 0
+            },
+            "known_token_subtotals": {
+              "input_total": 100,
+              "cache_read": 10,
+              "cache_write": 0,
+              "output_total": 20,
+              "reasoning": 0
+            },
+            "events_missing_token_fields": {
+              "input_total": 0,
+              "cache_read": 0,
+              "cache_write": 0,
+              "output_total": 0,
+              "reasoning": 0
+            },
+            "activity": {
+              "method": "occupied_request_buckets_v1",
+              "bucket_seconds": 600,
+              "estimated": true,
+              "known_agent_hours": 0.16666666666666666,
+              "agent_hours": 0.16666666666666666,
+              "project_active_hours": 0.16666666666666666,
+              "known_project_active_hours": 0.16666666666666666,
+              "agents_with_activity": 1,
+              "agents_or_aggregates_missing_activity": [],
+              "parallelism": 1.0
+            },
+            "input_tokens_per_agent_hour": 600.0,
+            "output_tokens_per_agent_hour": 120.0,
+            "cache_read_fraction": 0.1,
+            "list_estimates": [
+              {
+                "unit": "test_units",
+                "known_min": "0.000131",
+                "known_max": "0.000131",
+                "priced_events": 1,
+                "complete_for_selection": true,
+                "per_agent_hour_min": "0.0007860000000000000314400000000",
+                "per_agent_hour_max": "0.0007860000000000000314400000000"
+              }
+            ],
+            "unpriced_events": 0,
+            "zero_usage_events": 0,
+            "cli_recorded_usd_estimate": {
+              "known_total": "1",
+              "events": 1,
+              "complete_for_selection": true
+            },
+            "billed_cash": null,
+            "subscription_quota_deduction": null,
+            "accepted_outcomes": null,
+            "cost_per_accepted_outcome": null
+          }
+        ],
+        "omitted": {
+          "outside_window": 1,
+          "unknown_time": 0,
+          "aggregate_crosses_boundary": 0,
+          "filters": 0
+        }
+      },
+      {
+        "start_utc": "2026-10-20T11:00:00+00:00",
+        "end_utc": "2026-10-20T12:00:00+00:00",
+        "start_local": "2026-10-20T11:00:00+00:00",
+        "end_local": "2026-10-20T12:00:00+00:00",
+        "clipped": false,
+        "status": "ready",
+        "summary": {
+          "events": 1,
+          "event_units": {
+            "response": 1
+          },
+          "agents": 1,
+          "runs": 1,
+          "tokens": {
+            "input_total": 100,
+            "cache_read": 10,
+            "cache_write": 0,
+            "output_total": 20,
+            "reasoning": 0
+          },
+          "known_token_subtotals": {
+            "input_total": 100,
+            "cache_read": 10,
+            "cache_write": 0,
+            "output_total": 20,
+            "reasoning": 0
+          },
+          "events_missing_token_fields": {
+            "input_total": 0,
+            "cache_read": 0,
+            "cache_write": 0,
+            "output_total": 0,
+            "reasoning": 0
+          },
+          "activity": {
+            "method": "occupied_request_buckets_v1",
+            "bucket_seconds": 600,
+            "estimated": true,
+            "known_agent_hours": 0.16666666666666666,
+            "agent_hours": 0.16666666666666666,
+            "project_active_hours": 0.16666666666666666,
+            "known_project_active_hours": 0.16666666666666666,
+            "agents_with_activity": 1,
+            "agents_or_aggregates_missing_activity": [],
+            "parallelism": 1.0
+          },
+          "input_tokens_per_agent_hour": 600.0,
+          "output_tokens_per_agent_hour": 120.0,
+          "cache_read_fraction": 0.1,
+          "list_estimates": [
+            {
+              "unit": "test_units",
+              "known_min": "0.000131",
+              "known_max": "0.000131",
+              "priced_events": 1,
+              "complete_for_selection": true,
+              "per_agent_hour_min": "0.0007860000000000000314400000000",
+              "per_agent_hour_max": "0.0007860000000000000314400000000"
+            }
+          ],
+          "unpriced_events": 0,
+          "zero_usage_events": 0,
+          "cli_recorded_usd_estimate": {
+            "known_total": "1",
+            "events": 1,
+            "complete_for_selection": true
+          },
+          "billed_cash": null,
+          "subscription_quota_deduction": null,
+          "accepted_outcomes": null,
+          "cost_per_accepted_outcome": null
+        },
+        "groups": [
+          {
+            "group": {
+              "label": "task"
+            },
+            "events": 1,
+            "event_units": {
+              "response": 1
+            },
+            "agents": 1,
+            "runs": 1,
+            "tokens": {
+              "input_total": 100,
+              "cache_read": 10,
+              "cache_write": 0,
+              "output_total": 20,
+              "reasoning": 0
+            },
+            "known_token_subtotals": {
+              "input_total": 100,
+              "cache_read": 10,
+              "cache_write": 0,
+              "output_total": 20,
+              "reasoning": 0
+            },
+            "events_missing_token_fields": {
+              "input_total": 0,
+              "cache_read": 0,
+              "cache_write": 0,
+              "output_total": 0,
+              "reasoning": 0
+            },
+            "activity": {
+              "method": "occupied_request_buckets_v1",
+              "bucket_seconds": 600,
+              "estimated": true,
+              "known_agent_hours": 0.16666666666666666,
+              "agent_hours": 0.16666666666666666,
+              "project_active_hours": 0.16666666666666666,
+              "known_project_active_hours": 0.16666666666666666,
+              "agents_with_activity": 1,
+              "agents_or_aggregates_missing_activity": [],
+              "parallelism": 1.0
+            },
+            "input_tokens_per_agent_hour": 600.0,
+            "output_tokens_per_agent_hour": 120.0,
+            "cache_read_fraction": 0.1,
+            "list_estimates": [
+              {
+                "unit": "test_units",
+                "known_min": "0.000131",
+                "known_max": "0.000131",
+                "priced_events": 1,
+                "complete_for_selection": true,
+                "per_agent_hour_min": "0.0007860000000000000314400000000",
+                "per_agent_hour_max": "0.0007860000000000000314400000000"
+              }
+            ],
+            "unpriced_events": 0,
+            "zero_usage_events": 0,
+            "cli_recorded_usd_estimate": {
+              "known_total": "1",
+              "events": 1,
+              "complete_for_selection": true
+            },
+            "billed_cash": null,
+            "subscription_quota_deduction": null,
+            "accepted_outcomes": null,
+            "cost_per_accepted_outcome": null
+          }
+        ],
+        "omitted": {
+          "outside_window": 1,
+          "unknown_time": 0,
+          "aggregate_crosses_boundary": 0,
+          "filters": 0
+        }
+      }
+    ]
+  },
+  {
+    "schema": "workflow_auditor.series.v1",
+    "every": "1h",
+    "tz": "UTC",
+    "since_utc": "2026-10-20T10:00:00+00:00",
+    "until_exclusive_utc": "2026-10-20T12:00:00+00:00",
+    "selection": {
+      "since_utc_epoch": 1792490400.0,
+      "until_exclusive_utc_epoch": 1792497600.0,
+      "since_utc": "2026-10-20T10:00:00+00:00",
+      "until_exclusive_utc": "2026-10-20T12:00:00+00:00",
+      "repos": [],
+      "providers": [],
+      "roles": [],
+      "agents": [],
+      "models": [],
+      "include_descendants": false,
+      "label": null
+    },
+    "price_basis": {
+      "as_of": null,
+      "source": null,
+      "revaluation_override": false,
+      "is_billing": false
+    },
+    "coverage": {
+      "scope": "registered source roots only; not a global provider census",
+      "registrations": 1,
+      "source_files": 1,
+      "unavailable_primary_sources": 0,
+      "corroborating_sources_excluded_from_sums": 0,
+      "omitted": {
+        "outside_window": 0,
+        "unknown_time": 0,
+        "aggregate_crosses_boundary": 0,
+        "filters": 0
+      },
+      "labels": {
+        "file_sha256": "synthetic",
+        "labels": 2,
+        "unlabeled_events": 0,
+        "overlapping_events": 1,
+        "per_label": {
+          "task": 2,
+          "narrow": 0
+        }
+      },
+      "conflicts": [],
+      "source_issues": [],
+      "copied_responses_reattributed": 0,
+      "speed_geo_mismatches": [],
+      "hierarchy_issues": [],
+      "import_state": {
+        "state": "complete"
+      },
+      "aggregate_detail_overlaps": [],
+      "withheld_overlap_events": 0,
+      "rate_denominators_complete": true,
+      "unclassified_role_events": 0,
+      "unattributed_repo_events": 0
+    },
+    "periods": [
+      {
+        "start_utc": "2026-10-20T10:00:00+00:00",
+        "end_utc": "2026-10-20T11:00:00+00:00",
+        "start_local": "2026-10-20T10:00:00+00:00",
+        "end_local": "2026-10-20T11:00:00+00:00",
+        "clipped": false,
+        "status": "ready",
+        "summary": {
+          "events": 1,
+          "event_units": {
+            "response": 1
+          },
+          "agents": 1,
+          "runs": 1,
+          "tokens": {
+            "input_total": 100,
+            "cache_read": 10,
+            "cache_write": 0,
+            "output_total": 20,
+            "reasoning": 0
+          },
+          "known_token_subtotals": {
+            "input_total": 100,
+            "cache_read": 10,
+            "cache_write": 0,
+            "output_total": 20,
+            "reasoning": 0
+          },
+          "events_missing_token_fields": {
+            "input_total": 0,
+            "cache_read": 0,
+            "cache_write": 0,
+            "output_total": 0,
+            "reasoning": 0
+          },
+          "activity": {
+            "method": "occupied_request_buckets_v1",
+            "bucket_seconds": 600,
+            "estimated": true,
+            "known_agent_hours": 0.16666666666666666,
+            "agent_hours": 0.16666666666666666,
+            "project_active_hours": 0.16666666666666666,
+            "known_project_active_hours": 0.16666666666666666,
+            "agents_with_activity": 1,
+            "agents_or_aggregates_missing_activity": [],
+            "parallelism": 1.0
+          },
+          "input_tokens_per_agent_hour": 600.0,
+          "output_tokens_per_agent_hour": 120.0,
+          "cache_read_fraction": 0.1,
+          "list_estimates": [
+            {
+              "unit": "test_units",
+              "known_min": "0.000131",
+              "known_max": "0.000131",
+              "priced_events": 1,
+              "complete_for_selection": true,
+              "per_agent_hour_min": "0.0007860000000000000314400000000",
+              "per_agent_hour_max": "0.0007860000000000000314400000000"
+            }
+          ],
+          "unpriced_events": 0,
+          "zero_usage_events": 0,
+          "cli_recorded_usd_estimate": {
+            "known_total": "1",
+            "events": 1,
+            "complete_for_selection": true
+          },
+          "billed_cash": null,
+          "subscription_quota_deduction": null,
+          "accepted_outcomes": null,
+          "cost_per_accepted_outcome": null
+        },
+        "omitted": {
+          "outside_window": 1,
+          "unknown_time": 0,
+          "aggregate_crosses_boundary": 0,
+          "filters": 0
+        }
+      },
+      {
+        "start_utc": "2026-10-20T11:00:00+00:00",
+        "end_utc": "2026-10-20T12:00:00+00:00",
+        "start_local": "2026-10-20T11:00:00+00:00",
+        "end_local": "2026-10-20T12:00:00+00:00",
+        "clipped": false,
+        "status": "ready",
+        "summary": {
+          "events": 1,
+          "event_units": {
+            "response": 1
+          },
+          "agents": 1,
+          "runs": 1,
+          "tokens": {
+            "input_total": 100,
+            "cache_read": 10,
+            "cache_write": 0,
+            "output_total": 20,
+            "reasoning": 0
+          },
+          "known_token_subtotals": {
+            "input_total": 100,
+            "cache_read": 10,
+            "cache_write": 0,
+            "output_total": 20,
+            "reasoning": 0
+          },
+          "events_missing_token_fields": {
+            "input_total": 0,
+            "cache_read": 0,
+            "cache_write": 0,
+            "output_total": 0,
+            "reasoning": 0
+          },
+          "activity": {
+            "method": "occupied_request_buckets_v1",
+            "bucket_seconds": 600,
+            "estimated": true,
+            "known_agent_hours": 0.16666666666666666,
+            "agent_hours": 0.16666666666666666,
+            "project_active_hours": 0.16666666666666666,
+            "known_project_active_hours": 0.16666666666666666,
+            "agents_with_activity": 1,
+            "agents_or_aggregates_missing_activity": [],
+            "parallelism": 1.0
+          },
+          "input_tokens_per_agent_hour": 600.0,
+          "output_tokens_per_agent_hour": 120.0,
+          "cache_read_fraction": 0.1,
+          "list_estimates": [
+            {
+              "unit": "test_units",
+              "known_min": "0.000131",
+              "known_max": "0.000131",
+              "priced_events": 1,
+              "complete_for_selection": true,
+              "per_agent_hour_min": "0.0007860000000000000314400000000",
+              "per_agent_hour_max": "0.0007860000000000000314400000000"
+            }
+          ],
+          "unpriced_events": 0,
+          "zero_usage_events": 0,
+          "cli_recorded_usd_estimate": {
+            "known_total": "1",
+            "events": 1,
+            "complete_for_selection": true
+          },
+          "billed_cash": null,
+          "subscription_quota_deduction": null,
+          "accepted_outcomes": null,
+          "cost_per_accepted_outcome": null
+        },
+        "omitted": {
+          "outside_window": 1,
+          "unknown_time": 0,
+          "aggregate_crosses_boundary": 0,
+          "filters": 0
+        }
+      }
+    ]
+  },
+  {
+    "schema": "workflow_auditor.compare.v1",
+    "before": {
+      "schema": "workflow_auditor.report.v1",
+      "status": "ready",
+      "selection": {
+        "since_utc_epoch": 1792490400.0,
+        "until_exclusive_utc_epoch": 1792494000.0,
+        "since_utc": "2026-10-20T10:00:00+00:00",
+        "until_exclusive_utc": "2026-10-20T11:00:00+00:00",
+        "repos": [],
+        "providers": [],
+        "roles": [],
+        "agents": [],
+        "models": [],
+        "include_descendants": false,
+        "label": null
+      },
+      "coverage": {
+        "scope": "registered source roots only; not a global provider census",
+        "registrations": 1,
+        "source_files": 1,
+        "unavailable_primary_sources": 0,
+        "corroborating_sources_excluded_from_sums": 0,
+        "omitted": {
+          "outside_window": 1,
+          "unknown_time": 0,
+          "aggregate_crosses_boundary": 0,
+          "filters": 0
+        },
+        "labels": {
+          "file_sha256": "synthetic",
+          "labels": 2,
+          "unlabeled_events": 0,
+          "overlapping_events": 1,
+          "per_label": {
+            "task": 1,
+            "narrow": 0
+          }
+        },
+        "conflicts": [],
+        "source_issues": [],
+        "copied_responses_reattributed": 0,
+        "speed_geo_mismatches": [],
+        "hierarchy_issues": [],
+        "import_state": {
+          "state": "complete"
+        },
+        "aggregate_detail_overlaps": [],
+        "withheld_overlap_events": 0,
+        "rate_denominators_complete": true,
+        "unclassified_role_events": 0,
+        "unattributed_repo_events": 0
+      },
+      "price_basis": {
+        "as_of": null,
+        "source": null,
+        "revaluation_override": false,
+        "is_billing": false
+      },
+      "summary": {
+        "events": 1,
+        "event_units": {
+          "response": 1
+        },
+        "agents": 1,
+        "runs": 1,
+        "tokens": {
+          "input_total": 100,
+          "cache_read": 10,
+          "cache_write": 0,
+          "output_total": 20,
+          "reasoning": 0
+        },
+        "known_token_subtotals": {
+          "input_total": 100,
+          "cache_read": 10,
+          "cache_write": 0,
+          "output_total": 20,
+          "reasoning": 0
+        },
+        "events_missing_token_fields": {
+          "input_total": 0,
+          "cache_read": 0,
+          "cache_write": 0,
+          "output_total": 0,
+          "reasoning": 0
+        },
+        "activity": {
+          "method": "occupied_request_buckets_v1",
+          "bucket_seconds": 600,
+          "estimated": true,
+          "known_agent_hours": 0.16666666666666666,
+          "agent_hours": 0.16666666666666666,
+          "project_active_hours": 0.16666666666666666,
+          "known_project_active_hours": 0.16666666666666666,
+          "agents_with_activity": 1,
+          "agents_or_aggregates_missing_activity": [],
+          "parallelism": 1.0
+        },
+        "input_tokens_per_agent_hour": 600.0,
+        "output_tokens_per_agent_hour": 120.0,
+        "cache_read_fraction": 0.1,
+        "list_estimates": [
+          {
+            "unit": "test_units",
+            "known_min": "0.000131",
+            "known_max": "0.000131",
+            "priced_events": 1,
+            "complete_for_selection": true,
+            "per_agent_hour_min": "0.0007860000000000000314400000000",
+            "per_agent_hour_max": "0.0007860000000000000314400000000"
+          }
+        ],
+        "unpriced_events": 0,
+        "zero_usage_events": 0,
+        "cli_recorded_usd_estimate": {
+          "known_total": "1",
+          "events": 1,
+          "complete_for_selection": true
+        },
+        "billed_cash": null,
+        "subscription_quota_deduction": null,
+        "accepted_outcomes": null,
+        "cost_per_accepted_outcome": null
+      },
+      "groups": [
+        {
+          "group": {
+            "label": "task"
+          },
+          "events": 1,
+          "event_units": {
+            "response": 1
+          },
+          "agents": 1,
+          "runs": 1,
+          "tokens": {
+            "input_total": 100,
+            "cache_read": 10,
+            "cache_write": 0,
+            "output_total": 20,
+            "reasoning": 0
+          },
+          "known_token_subtotals": {
+            "input_total": 100,
+            "cache_read": 10,
+            "cache_write": 0,
+            "output_total": 20,
+            "reasoning": 0
+          },
+          "events_missing_token_fields": {
+            "input_total": 0,
+            "cache_read": 0,
+            "cache_write": 0,
+            "output_total": 0,
+            "reasoning": 0
+          },
+          "activity": {
+            "method": "occupied_request_buckets_v1",
+            "bucket_seconds": 600,
+            "estimated": true,
+            "known_agent_hours": 0.16666666666666666,
+            "agent_hours": 0.16666666666666666,
+            "project_active_hours": 0.16666666666666666,
+            "known_project_active_hours": 0.16666666666666666,
+            "agents_with_activity": 1,
+            "agents_or_aggregates_missing_activity": [],
+            "parallelism": 1.0
+          },
+          "input_tokens_per_agent_hour": 600.0,
+          "output_tokens_per_agent_hour": 120.0,
+          "cache_read_fraction": 0.1,
+          "list_estimates": [
+            {
+              "unit": "test_units",
+              "known_min": "0.000131",
+              "known_max": "0.000131",
+              "priced_events": 1,
+              "complete_for_selection": true,
+              "per_agent_hour_min": "0.0007860000000000000314400000000",
+              "per_agent_hour_max": "0.0007860000000000000314400000000"
+            }
+          ],
+          "unpriced_events": 0,
+          "zero_usage_events": 0,
+          "cli_recorded_usd_estimate": {
+            "known_total": "1",
+            "events": 1,
+            "complete_for_selection": true
+          },
+          "billed_cash": null,
+          "subscription_quota_deduction": null,
+          "accepted_outcomes": null,
+          "cost_per_accepted_outcome": null
+        }
+      ],
+      "group_activity_totals_are_additive": true,
+      "provider_attribution": [
+        [
+          "test",
+          "fixture"
+        ]
+      ],
+      "notes": [
+        "Parallel agents add to agent-hours; each agent's overlapping intervals are merged.",
+        "Parent-inclusive wall durations are never imported as own active work.",
+        "Request buckets estimate activity, not human work or measured CPU time.",
+        "Activity breakdowns may overlap within one agent bucket (models, providers, roles or repos); use the recomputed global summary.",
+        "Aggregates crossing a date boundary are withheld, never prorated.",
+        "List estimates, CLI estimates, cash and subscription quota are separate measures."
+      ]
+    },
+    "after": {
+      "schema": "workflow_auditor.report.v1",
+      "status": "ready",
+      "selection": {
+        "since_utc_epoch": 1792494000.0,
+        "until_exclusive_utc_epoch": 1792497600.0,
+        "since_utc": "2026-10-20T11:00:00+00:00",
+        "until_exclusive_utc": "2026-10-20T12:00:00+00:00",
+        "repos": [],
+        "providers": [],
+        "roles": [],
+        "agents": [],
+        "models": [],
+        "include_descendants": false,
+        "label": null
+      },
+      "coverage": {
+        "scope": "registered source roots only; not a global provider census",
+        "registrations": 1,
+        "source_files": 1,
+        "unavailable_primary_sources": 0,
+        "corroborating_sources_excluded_from_sums": 0,
+        "omitted": {
+          "outside_window": 1,
+          "unknown_time": 0,
+          "aggregate_crosses_boundary": 0,
+          "filters": 0
+        },
+        "labels": {
+          "file_sha256": "synthetic",
+          "labels": 2,
+          "unlabeled_events": 0,
+          "overlapping_events": 0,
+          "per_label": {
+            "task": 1,
+            "narrow": 0
+          }
+        },
+        "conflicts": [],
+        "source_issues": [],
+        "copied_responses_reattributed": 0,
+        "speed_geo_mismatches": [],
+        "hierarchy_issues": [],
+        "import_state": {
+          "state": "complete"
+        },
+        "aggregate_detail_overlaps": [],
+        "withheld_overlap_events": 0,
+        "rate_denominators_complete": true,
+        "unclassified_role_events": 0,
+        "unattributed_repo_events": 0
+      },
+      "price_basis": {
+        "as_of": null,
+        "source": null,
+        "revaluation_override": false,
+        "is_billing": false
+      },
+      "summary": {
+        "events": 1,
+        "event_units": {
+          "response": 1
+        },
+        "agents": 1,
+        "runs": 1,
+        "tokens": {
+          "input_total": 100,
+          "cache_read": 10,
+          "cache_write": 0,
+          "output_total": 20,
+          "reasoning": 0
+        },
+        "known_token_subtotals": {
+          "input_total": 100,
+          "cache_read": 10,
+          "cache_write": 0,
+          "output_total": 20,
+          "reasoning": 0
+        },
+        "events_missing_token_fields": {
+          "input_total": 0,
+          "cache_read": 0,
+          "cache_write": 0,
+          "output_total": 0,
+          "reasoning": 0
+        },
+        "activity": {
+          "method": "occupied_request_buckets_v1",
+          "bucket_seconds": 600,
+          "estimated": true,
+          "known_agent_hours": 0.16666666666666666,
+          "agent_hours": 0.16666666666666666,
+          "project_active_hours": 0.16666666666666666,
+          "known_project_active_hours": 0.16666666666666666,
+          "agents_with_activity": 1,
+          "agents_or_aggregates_missing_activity": [],
+          "parallelism": 1.0
+        },
+        "input_tokens_per_agent_hour": 600.0,
+        "output_tokens_per_agent_hour": 120.0,
+        "cache_read_fraction": 0.1,
+        "list_estimates": [
+          {
+            "unit": "test_units",
+            "known_min": "0.000131",
+            "known_max": "0.000131",
+            "priced_events": 1,
+            "complete_for_selection": true,
+            "per_agent_hour_min": "0.0007860000000000000314400000000",
+            "per_agent_hour_max": "0.0007860000000000000314400000000"
+          }
+        ],
+        "unpriced_events": 0,
+        "zero_usage_events": 0,
+        "cli_recorded_usd_estimate": {
+          "known_total": "1",
+          "events": 1,
+          "complete_for_selection": true
+        },
+        "billed_cash": null,
+        "subscription_quota_deduction": null,
+        "accepted_outcomes": null,
+        "cost_per_accepted_outcome": null
+      },
+      "groups": [
+        {
+          "group": {
+            "label": "task"
+          },
+          "events": 1,
+          "event_units": {
+            "response": 1
+          },
+          "agents": 1,
+          "runs": 1,
+          "tokens": {
+            "input_total": 100,
+            "cache_read": 10,
+            "cache_write": 0,
+            "output_total": 20,
+            "reasoning": 0
+          },
+          "known_token_subtotals": {
+            "input_total": 100,
+            "cache_read": 10,
+            "cache_write": 0,
+            "output_total": 20,
+            "reasoning": 0
+          },
+          "events_missing_token_fields": {
+            "input_total": 0,
+            "cache_read": 0,
+            "cache_write": 0,
+            "output_total": 0,
+            "reasoning": 0
+          },
+          "activity": {
+            "method": "occupied_request_buckets_v1",
+            "bucket_seconds": 600,
+            "estimated": true,
+            "known_agent_hours": 0.16666666666666666,
+            "agent_hours": 0.16666666666666666,
+            "project_active_hours": 0.16666666666666666,
+            "known_project_active_hours": 0.16666666666666666,
+            "agents_with_activity": 1,
+            "agents_or_aggregates_missing_activity": [],
+            "parallelism": 1.0
+          },
+          "input_tokens_per_agent_hour": 600.0,
+          "output_tokens_per_agent_hour": 120.0,
+          "cache_read_fraction": 0.1,
+          "list_estimates": [
+            {
+              "unit": "test_units",
+              "known_min": "0.000131",
+              "known_max": "0.000131",
+              "priced_events": 1,
+              "complete_for_selection": true,
+              "per_agent_hour_min": "0.0007860000000000000314400000000",
+              "per_agent_hour_max": "0.0007860000000000000314400000000"
+            }
+          ],
+          "unpriced_events": 0,
+          "zero_usage_events": 0,
+          "cli_recorded_usd_estimate": {
+            "known_total": "1",
+            "events": 1,
+            "complete_for_selection": true
+          },
+          "billed_cash": null,
+          "subscription_quota_deduction": null,
+          "accepted_outcomes": null,
+          "cost_per_accepted_outcome": null
+        }
+      ],
+      "group_activity_totals_are_additive": true,
+      "provider_attribution": [
+        [
+          "test",
+          "fixture"
+        ]
+      ],
+      "notes": [
+        "Parallel agents add to agent-hours; each agent's overlapping intervals are merged.",
+        "Parent-inclusive wall durations are never imported as own active work.",
+        "Request buckets estimate activity, not human work or measured CPU time.",
+        "Activity breakdowns may overlap within one agent bucket (models, providers, roles or repos); use the recomputed global summary.",
+        "Aggregates crossing a date boundary are withheld, never prorated.",
+        "List estimates, CLI estimates, cash and subscription quota are separate measures."
+      ]
+    },
+    "changes": {
+      "input_tokens_per_agent_hour": {
+        "before": 600.0,
+        "after": 600.0,
+        "change_percent": 0.0
+      },
+      "output_tokens_per_agent_hour": {
+        "before": 120.0,
+        "after": 120.0,
+        "change_percent": 0.0
+      },
+      "input_total": {
+        "before": 100,
+        "after": 100,
+        "change_percent": 0.0
+      },
+      "output_total": {
+        "before": 20,
+        "after": 20,
+        "change_percent": 0.0
+      },
+      "cache_read": {
+        "before": 10,
+        "after": 10,
+        "change_percent": 0.0
+      },
+      "list_cost_per_agent_hour:test_units": {
+        "before_min": "0.0007860000000000000314400000000",
+        "after_min": "0.0007860000000000000314400000000",
+        "before_max": "0.0007860000000000000314400000000",
+        "after_max": "0.0007860000000000000314400000000",
+        "change_percent_of_minima": 0.0
+      }
+    },
+    "interpretation": "Activity-normalized consumption; outcome efficiency requires accepted-result evidence."
+  },
+  {
+    "schema": "workflow_auditor.report.v1",
+    "status": "ready",
+    "selection": {
+      "since_utc_epoch": 1792490400.0,
+      "until_exclusive_utc_epoch": 1792497600.0,
+      "since_utc": "2026-10-20T10:00:00+00:00",
+      "until_exclusive_utc": "2026-10-20T12:00:00+00:00",
+      "repos": [],
+      "providers": [],
+      "roles": [],
+      "agents": [],
+      "models": [],
+      "include_descendants": false,
+      "label": null
+    },
+    "coverage": {
+      "scope": "registered source roots only; not a global provider census",
+      "registrations": 1,
+      "source_files": 1,
+      "unavailable_primary_sources": 0,
+      "corroborating_sources_excluded_from_sums": 0,
+      "omitted": {
+        "outside_window": 0,
+        "unknown_time": 0,
+        "aggregate_crosses_boundary": 0,
+        "filters": 0
+      },
+      "labels": {
+        "file_sha256": "synthetic",
+        "labels": 2,
+        "unlabeled_events": 0,
+        "overlapping_events": 0,
+        "per_label": {
+          "task": 0,
+          "narrow": 0
+        }
+      },
+      "conflicts": [],
+      "source_issues": [],
+      "copied_responses_reattributed": 0,
+      "speed_geo_mismatches": [],
+      "hierarchy_issues": [],
+      "import_state": {
+        "state": "complete"
+      },
+      "aggregate_detail_overlaps": [],
+      "withheld_overlap_events": 0,
+      "rate_denominators_complete": true,
+      "unclassified_role_events": 0,
+      "unattributed_repo_events": 0
+    },
+    "price_basis": {
+      "as_of": null,
+      "source": null,
+      "revaluation_override": false,
+      "is_billing": false
+    },
+    "summary": {
+      "events": 0,
+      "event_units": {},
+      "agents": 0,
+      "runs": 0,
+      "tokens": {
+        "input_total": 0,
+        "cache_read": 0,
+        "cache_write": 0,
+        "output_total": 0,
+        "reasoning": 0
+      },
+      "known_token_subtotals": {
+        "input_total": 0,
+        "cache_read": 0,
+        "cache_write": 0,
+        "output_total": 0,
+        "reasoning": 0
+      },
+      "events_missing_token_fields": {
+        "input_total": 0,
+        "cache_read": 0,
+        "cache_write": 0,
+        "output_total": 0,
+        "reasoning": 0
+      },
+      "activity": {
+        "method": "occupied_request_buckets_v1",
+        "bucket_seconds": 600,
+        "estimated": true,
+        "known_agent_hours": 0.0,
+        "agent_hours": 0.0,
+        "project_active_hours": 0.0,
+        "known_project_active_hours": 0.0,
+        "agents_with_activity": 0,
+        "agents_or_aggregates_missing_activity": [],
+        "parallelism": null
+      },
+      "input_tokens_per_agent_hour": null,
+      "output_tokens_per_agent_hour": null,
+      "cache_read_fraction": null,
+      "list_estimates": [],
+      "unpriced_events": 0,
+      "zero_usage_events": 0,
+      "cli_recorded_usd_estimate": {
+        "known_total": "0",
+        "events": 0,
+        "complete_for_selection": false
+      },
+      "billed_cash": null,
+      "subscription_quota_deduction": null,
+      "accepted_outcomes": null,
+      "cost_per_accepted_outcome": null
+    },
+    "groups": [],
+    "group_activity_totals_are_additive": true,
+    "provider_attribution": [],
+    "notes": [
+      "Parallel agents add to agent-hours; each agent's overlapping intervals are merged.",
+      "Parent-inclusive wall durations are never imported as own active work.",
+      "Request buckets estimate activity, not human work or measured CPU time.",
+      "Activity breakdowns may overlap within one agent bucket (models, providers, roles or repos); use the recomputed global summary.",
+      "Aggregates crossing a date boundary are withheld, never prorated.",
+      "List estimates, CLI estimates, cash and subscription quota are separate measures."
+    ]
+  },
+  {
+    "schema": "workflow_auditor.report.v1",
+    "status": "ready_with_missing_metrics",
+    "selection": {
+      "since_utc_epoch": 1792490400.0,
+      "until_exclusive_utc_epoch": 1792497600.0,
+      "since_utc": "2026-10-20T10:00:00+00:00",
+      "until_exclusive_utc": "2026-10-20T12:00:00+00:00",
+      "repos": [],
+      "providers": [],
+      "roles": [],
+      "agents": [],
+      "models": [],
+      "include_descendants": false,
+      "label": null
+    },
+    "coverage": {
+      "scope": "registered source roots only; not a global provider census",
+      "registrations": 1,
+      "source_files": 1,
+      "unavailable_primary_sources": 0,
+      "corroborating_sources_excluded_from_sums": 0,
+      "omitted": {
+        "outside_window": 0,
+        "unknown_time": 0,
+        "aggregate_crosses_boundary": 0,
+        "filters": 0
+      },
+      "labels": {
+        "file_sha256": "synthetic",
+        "labels": 2,
+        "unlabeled_events": 0,
+        "overlapping_events": 1,
+        "per_label": {
+          "task": 1,
+          "narrow": 0
+        }
+      },
+      "conflicts": [],
+      "source_issues": [],
+      "copied_responses_reattributed": 0,
+      "speed_geo_mismatches": [],
+      "hierarchy_issues": [],
+      "import_state": {
+        "state": "complete"
+      },
+      "aggregate_detail_overlaps": [],
+      "withheld_overlap_events": 0,
+      "rate_denominators_complete": false,
+      "unclassified_role_events": 0,
+      "unattributed_repo_events": 0
+    },
+    "price_basis": {
+      "as_of": null,
+      "source": null,
+      "revaluation_override": false,
+      "is_billing": false
+    },
+    "summary": {
+      "events": 1,
+      "event_units": {
+        "attempt_total": 1
+      },
+      "agents": 1,
+      "runs": 1,
+      "tokens": {
+        "input_total": 100,
+        "cache_read": 10,
+        "cache_write": 0,
+        "output_total": 20,
+        "reasoning": 0
+      },
+      "known_token_subtotals": {
+        "input_total": 100,
+        "cache_read": 10,
+        "cache_write": 0,
+        "output_total": 20,
+        "reasoning": 0
+      },
+      "events_missing_token_fields": {
+        "input_total": 0,
+        "cache_read": 0,
+        "cache_write": 0,
+        "output_total": 0,
+        "reasoning": 0
+      },
+      "activity": {
+        "method": "occupied_request_buckets_v1",
+        "bucket_seconds": 600,
+        "estimated": true,
+        "known_agent_hours": 0.0,
+        "agent_hours": null,
+        "project_active_hours": null,
+        "known_project_active_hours": 0.0,
+        "agents_with_activity": 0,
+        "agents_or_aggregates_missing_activity": [
+          "root"
+        ],
+        "parallelism": null
+      },
+      "input_tokens_per_agent_hour": null,
+      "output_tokens_per_agent_hour": null,
+      "cache_read_fraction": 0.1,
+      "list_estimates": [
+        {
+          "unit": "test_units",
+          "known_min": "0.000131",
+          "known_max": "0.000131",
+          "priced_events": 1,
+          "complete_for_selection": true,
+          "per_agent_hour_min": null,
+          "per_agent_hour_max": null
+        }
+      ],
+      "unpriced_events": 0,
+      "zero_usage_events": 0,
+      "cli_recorded_usd_estimate": {
+        "known_total": "1",
+        "events": 1,
+        "complete_for_selection": true
+      },
+      "billed_cash": null,
+      "subscription_quota_deduction": null,
+      "accepted_outcomes": null,
+      "cost_per_accepted_outcome": null
+    },
+    "groups": [
+      {
+        "group": {
+          "label": "task"
+        },
+        "events": 1,
+        "event_units": {
+          "attempt_total": 1
+        },
+        "agents": 1,
+        "runs": 1,
+        "tokens": {
+          "input_total": 100,
+          "cache_read": 10,
+          "cache_write": 0,
+          "output_total": 20,
+          "reasoning": 0
+        },
+        "known_token_subtotals": {
+          "input_total": 100,
+          "cache_read": 10,
+          "cache_write": 0,
+          "output_total": 20,
+          "reasoning": 0
+        },
+        "events_missing_token_fields": {
+          "input_total": 0,
+          "cache_read": 0,
+          "cache_write": 0,
+          "output_total": 0,
+          "reasoning": 0
+        },
+        "activity": {
+          "method": "occupied_request_buckets_v1",
+          "bucket_seconds": 600,
+          "estimated": true,
+          "known_agent_hours": 0.0,
+          "agent_hours": null,
+          "project_active_hours": null,
+          "known_project_active_hours": 0.0,
+          "agents_with_activity": 0,
+          "agents_or_aggregates_missing_activity": [
+            "root"
+          ],
+          "parallelism": null
+        },
+        "input_tokens_per_agent_hour": null,
+        "output_tokens_per_agent_hour": null,
+        "cache_read_fraction": 0.1,
+        "list_estimates": [
+          {
+            "unit": "test_units",
+            "known_min": "0.000131",
+            "known_max": "0.000131",
+            "priced_events": 1,
+            "complete_for_selection": true,
+            "per_agent_hour_min": null,
+            "per_agent_hour_max": null
+          }
+        ],
+        "unpriced_events": 0,
+        "zero_usage_events": 0,
+        "cli_recorded_usd_estimate": {
+          "known_total": "1",
+          "events": 1,
+          "complete_for_selection": true
+        },
+        "billed_cash": null,
+        "subscription_quota_deduction": null,
+        "accepted_outcomes": null,
+        "cost_per_accepted_outcome": null
+      }
+    ],
+    "group_activity_totals_are_additive": false,
+    "provider_attribution": [
+      [
+        "test",
+        "fixture"
+      ]
+    ],
+    "notes": [
+      "Parallel agents add to agent-hours; each agent's overlapping intervals are merged.",
+      "Parent-inclusive wall durations are never imported as own active work.",
+      "Request buckets estimate activity, not human work or measured CPU time.",
+      "Activity breakdowns may overlap within one agent bucket (models, providers, roles or repos); use the recomputed global summary.",
+      "Aggregates crossing a date boundary are withheld, never prorated.",
+      "List estimates, CLI estimates, cash and subscription quota are separate measures."
+    ]
+  },
+  {
+    "schema": "workflow_auditor.report.v1",
+    "status": "partial",
+    "selection": {
+      "since_utc_epoch": 1792490400.0,
+      "until_exclusive_utc_epoch": 1792497600.0,
+      "since_utc": "2026-10-20T10:00:00+00:00",
+      "until_exclusive_utc": "2026-10-20T12:00:00+00:00",
+      "repos": [],
+      "providers": [],
+      "roles": [],
+      "agents": [],
+      "models": [],
+      "include_descendants": false,
+      "label": null
+    },
+    "coverage": {
+      "scope": "registered source roots only; not a global provider census",
+      "registrations": 1,
+      "source_files": 1,
+      "unavailable_primary_sources": 0,
+      "corroborating_sources_excluded_from_sums": 0,
+      "omitted": {
+        "outside_window": 0,
+        "unknown_time": 0,
+        "aggregate_crosses_boundary": 0,
+        "filters": 0
+      },
+      "labels": {
+        "file_sha256": "synthetic",
+        "labels": 2,
+        "unlabeled_events": 0,
+        "overlapping_events": 1,
+        "per_label": {
+          "task": 1,
+          "narrow": 0
+        }
+      },
+      "conflicts": [],
+      "source_issues": [
+        {
+          "source": "<TMP>/fixture",
+          "code": "invalid_json"
+        }
+      ],
+      "copied_responses_reattributed": 0,
+      "speed_geo_mismatches": [],
+      "hierarchy_issues": [],
+      "import_state": {
+        "state": "complete"
+      },
+      "aggregate_detail_overlaps": [],
+      "withheld_overlap_events": 0,
+      "rate_denominators_complete": false,
+      "unclassified_role_events": 0,
+      "unattributed_repo_events": 0
+    },
+    "price_basis": {
+      "as_of": null,
+      "source": null,
+      "revaluation_override": false,
+      "is_billing": false
+    },
+    "summary": {
+      "events": 1,
+      "event_units": {
+        "response": 1
+      },
+      "agents": 1,
+      "runs": 1,
+      "tokens": {
+        "input_total": null,
+        "cache_read": null,
+        "cache_write": null,
+        "output_total": null,
+        "reasoning": null
+      },
+      "known_token_subtotals": {
+        "input_total": 100,
+        "cache_read": 10,
+        "cache_write": 0,
+        "output_total": 20,
+        "reasoning": 0
+      },
+      "events_missing_token_fields": {
+        "input_total": 0,
+        "cache_read": 0,
+        "cache_write": 0,
+        "output_total": 0,
+        "reasoning": 0
+      },
+      "activity": {
+        "method": "occupied_request_buckets_v1",
+        "bucket_seconds": 600,
+        "estimated": true,
+        "known_agent_hours": 0.16666666666666666,
+        "agent_hours": null,
+        "project_active_hours": null,
+        "known_project_active_hours": 0.16666666666666666,
+        "agents_with_activity": 1,
+        "agents_or_aggregates_missing_activity": [],
+        "parallelism": null
+      },
+      "input_tokens_per_agent_hour": null,
+      "output_tokens_per_agent_hour": null,
+      "cache_read_fraction": null,
+      "list_estimates": [
+        {
+          "unit": "test_units",
+          "known_min": "0.000131",
+          "known_max": "0.000131",
+          "priced_events": 1,
+          "complete_for_selection": false,
+          "per_agent_hour_min": null,
+          "per_agent_hour_max": null
+        }
+      ],
+      "unpriced_events": 0,
+      "zero_usage_events": 0,
+      "cli_recorded_usd_estimate": {
+        "known_total": "1",
+        "events": 1,
+        "complete_for_selection": false
+      },
+      "billed_cash": null,
+      "subscription_quota_deduction": null,
+      "accepted_outcomes": null,
+      "cost_per_accepted_outcome": null
+    },
+    "groups": [
+      {
+        "group": {
+          "label": "task"
+        },
+        "events": 1,
+        "event_units": {
+          "response": 1
+        },
+        "agents": 1,
+        "runs": 1,
+        "tokens": {
+          "input_total": null,
+          "cache_read": null,
+          "cache_write": null,
+          "output_total": null,
+          "reasoning": null
+        },
+        "known_token_subtotals": {
+          "input_total": 100,
+          "cache_read": 10,
+          "cache_write": 0,
+          "output_total": 20,
+          "reasoning": 0
+        },
+        "events_missing_token_fields": {
+          "input_total": 0,
+          "cache_read": 0,
+          "cache_write": 0,
+          "output_total": 0,
+          "reasoning": 0
+        },
+        "activity": {
+          "method": "occupied_request_buckets_v1",
+          "bucket_seconds": 600,
+          "estimated": true,
+          "known_agent_hours": 0.16666666666666666,
+          "agent_hours": null,
+          "project_active_hours": null,
+          "known_project_active_hours": 0.16666666666666666,
+          "agents_with_activity": 1,
+          "agents_or_aggregates_missing_activity": [],
+          "parallelism": null
+        },
+        "input_tokens_per_agent_hour": null,
+        "output_tokens_per_agent_hour": null,
+        "cache_read_fraction": null,
+        "list_estimates": [
+          {
+            "unit": "test_units",
+            "known_min": "0.000131",
+            "known_max": "0.000131",
+            "priced_events": 1,
+            "complete_for_selection": false,
+            "per_agent_hour_min": null,
+            "per_agent_hour_max": null
+          }
+        ],
+        "unpriced_events": 0,
+        "zero_usage_events": 0,
+        "cli_recorded_usd_estimate": {
+          "known_total": "1",
+          "events": 1,
+          "complete_for_selection": false
+        },
+        "billed_cash": null,
+        "subscription_quota_deduction": null,
+        "accepted_outcomes": null,
+        "cost_per_accepted_outcome": null
+      }
+    ],
+    "group_activity_totals_are_additive": false,
+    "provider_attribution": [
+      [
+        "test",
+        "fixture"
+      ]
+    ],
+    "notes": [
+      "Parallel agents add to agent-hours; each agent's overlapping intervals are merged.",
+      "Parent-inclusive wall durations are never imported as own active work.",
+      "Request buckets estimate activity, not human work or measured CPU time.",
+      "Activity breakdowns may overlap within one agent bucket (models, providers, roles or repos); use the recomputed global summary.",
+      "Aggregates crossing a date boundary are withheld, never prorated.",
+      "List estimates, CLI estimates, cash and subscription quota are separate measures."
+    ]
+  }
+]
