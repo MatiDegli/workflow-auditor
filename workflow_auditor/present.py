@@ -6,6 +6,8 @@ import re
 import textwrap
 import unicodedata
 
+from .model import issue_touches
+
 CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u200e\u200f\u061c\u2028\u2029\u202a-\u202e\u2066-\u2069]")
 UNITS = {"USD_list": "USD", "OpenAI_credits_list_estimate": "credits"}
 UNKNOWN = "—"
@@ -178,10 +180,18 @@ def when(value):
     return dt.strftime("%a %b %d %Y %H:%M" + (":%S" if dt.second else "") + " UTC")
 
 
-def unknown_usage(cov):
+def acknowledged_count(entry):
+    """Acknowledged issues inside the dates of a report's coverage or of a series period."""
+    return ((entry.get("acknowledgments") or {}).get("source_issue_counts") or {}).get("acknowledged", 0)
+
+
+def unknown_usage(cov, sel=None):
     """What an acknowledged issue leaves open; a missing fork parent can also leave copies counted."""
     entries = (cov.get("acknowledgments") or {}).get("dispositions", [])
-    twice = any(e["disposition"] == "matched" and e["code"] == "fork_parent_missing" for e in entries)
+    twice = any(e["disposition"] == "matched" and e["code"] == "fork_parent_missing"
+                and issue_touches(cov["source_issues"][e["source_issue_index"]], sel["since_utc_epoch"],
+                                  sel["until_exclusive_utc_epoch"], sel["include_descendants"])
+                for e in entries)
     return "unknown usage may be missing" + (" or counted more than once" if twice else "")
 
 
@@ -212,10 +222,10 @@ def report_footer(result, block):
 
 
 def issues_block(cov, block, extra=()):
-    ack = cov.get("acknowledgments")
-    matched = ack["entries"]["matched"] if ack else 0
+    notes = [(acknowledged_count(cov), "acknowledged"), (cov.get("source_issues_outside_selection", 0), "outside the dates")]
+    note = ", ".join(f"{count(n)} {word}" for n, word in notes if n)
     issues = list(extra) + [(cov["unavailable_primary_sources"], "unavailable primary sources"),
-              (len(cov["source_issues"]), "source issues" + (f" ({matched} acknowledged)" if matched else "")), (len(cov["conflicts"]), "conflicts"), (len(cov["speed_geo_mismatches"]), "copies disagreeing on speed or geo (unpriced)")]
+              (len(cov["source_issues"]), "source issues" + (f" ({note})" if note else "")), (len(cov["conflicts"]), "conflicts"), (len(cov["speed_geo_mismatches"]), "copies disagreeing on speed or geo (unpriced)")]
     rotation = cov.get("rotated_sources", {})
     issues += [(rotation.get(k, 0), word) for k, word in (("attribution_mismatches", "retained attribution mismatches"), ("adapter_version_mismatches", "retained adapter-version mismatches"), ("unverified_receipts", "retained unverified receipts"))]
     issue_text = "; ".join(counted(n, word) for n, word in issues if n)
@@ -308,10 +318,9 @@ def text_report(result, width=100, color=False, unicode=True):
     filters += ["including descendants"] if sel.get("include_descendants") else []
     block("Filters", "; ".join(filters))
     block("Status", status_text(result["status"]), "1;31" if partial else "33" if result["status"] != "ready" else "1;32")
-    ack = cov.get("acknowledgments")
-    matched = ack["entries"]["matched"] if ack else 0
-    if matched:
-        block("", f"Source issues acknowledged: {matched}; {unknown_usage(cov)}." + ("" if partial else " Released totals use unchanged recorded amounts."), "33")
+    acknowledged = acknowledged_count(cov)
+    if acknowledged:
+        block("", f"Source issues acknowledged: {acknowledged}; {unknown_usage(cov, sel)}." + ("" if partial else " Released totals use unchanged recorded amounts."), "33")
     out += [""] + report_table(result, width, color, unicode)
     report_footer(result, block)
     out += ["", "Exact values and provenance: --format json"]
@@ -356,7 +365,7 @@ def text_series(result, width=100, color=False, unicode=True):
         offset = start.strftime("%z")
         start = label + (" " + offset[:3] + ":" + offset[3:] if repeats[label] > 1 else "")
         status = status_text(period["status"], short=True)
-        status += " (ack)" if period.get("acknowledgments", {}).get("entries", {}).get("matched") else ""
+        status += " (ack)" if acknowledged_count(period) else ""
         for i, row in enumerate(period.get("groups", []) or [period["summary"]]):
             group_cells = [names.get(v, v) if k == "repo" and isinstance(v, str) else UNKNOWN if v is None else v for k in keys for v in [row.get("group", {}).get(k)]] if "group" in row else [""] * len(keys)
             rows.append(([start + ("*" if period["clipped"] else "") if i == 0 else "", status] + group_cells + metric_cells(row, period["status"] == "partial", units)))
@@ -367,7 +376,7 @@ def text_series(result, width=100, color=False, unicode=True):
     out += [""] + table(head, rows, [k in ("number", "money") for k in kinds], width, color=color, kinds=kinds, unicode=unicode) + [""]
     notes = [(any(p["status"] == "partial" for p in periods), "Partial periods show known subtotals."),
              (any(p["clipped"] for p in periods), "* Clipped to the range."),
-             (any("(ack)" in r[1] for r in rows), f"(ack) Source issues acknowledged in the period; {unknown_usage(cov)}."),
+             (any("(ack)" in r[1] for r in rows), f"(ack) Source issues acknowledged in the period; {unknown_usage(cov, result['selection'])}."),
              (any(c.endswith("+") for r in rows for c in r[2+len(keys)+4:]), plus_legend(units))]
     for on, note in notes:
         if on:
@@ -376,9 +385,10 @@ def text_series(result, width=100, color=False, unicode=True):
         out.append("")
     block("Prices", f"list-price equivalents as of {result['price_basis']['as_of'] or UNKNOWN}; not billing; registered sources only")
     issues_block(cov, block)
-    ack = cov.get("acknowledgments")
-    if ack and ack["entries"]["matched"]:
-        block("Notes", f"Source issues acknowledged: {ack['entries']['matched']}; {unknown_usage(cov)}." + (" Released totals use unchanged recorded amounts." if any(p["status"] != "partial" for p in periods) else ""), "33")
+    acknowledged = acknowledged_count(cov)
+    if acknowledged:
+        released = any(p["status"] != "partial" and acknowledged_count(p) for p in periods)
+        block("Notes", f"Source issues acknowledged: {acknowledged}; {unknown_usage(cov, result['selection'])}." + (" Released totals use unchanged recorded amounts." if released else ""), "33")
     if cov["omitted"]["aggregate_crosses_boundary"] or any(p["omitted"]["aggregate_crosses_boundary"] for p in periods):
         block("Notes", "Crossing aggregates are withheld from tokens and prices, never prorated; agent-hours stay blank unless they carry their own activity evidence.")
     history_footer(cov, block)

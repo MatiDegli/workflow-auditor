@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass, field
 from itertools import chain
 from pathlib import Path
@@ -19,6 +20,10 @@ ROLES = {"reviewer": "reviewer", "implementer": "implementer", "scout": "scout"}
 SHAPE_ERRORS = (ValueError, TypeError, KeyError, AttributeError, IndexError)
 CODEX_COUNTS = ("input_tokens", "cached_input_tokens", "cache_write_input_tokens",
                 "output_tokens", "reasoning_output_tokens")
+# Seconds added to each side of a dated issue: always for Claude, whose records can change an event
+# beyond their neighbours, where the end of the file bounds the window, and for a record without a
+# time of its own, which may have been written a little out of order.
+WHEN_MARGIN = 600
 
 
 def zstd_module():
@@ -215,7 +220,59 @@ class Parsed:
     digest: str
     raw_lines: int
     receipt: dict
-    codex_copy: dict = field(default_factory=dict)  # A fork's parent and the lines its issues name.
+    codex_copy: dict = field(default_factory=dict)  # A fork's parent, the lines its issues name, and the run of a file without rows.
+
+
+def recorded_time(raw: object) -> float | None:
+    """A record's timestamp as UTC epoch seconds, or None when it has no usable one."""
+    try:
+        return timestamp(raw)
+    except (ValueError, OverflowError):
+        return None
+
+
+def date_issues(issues: list[dict], stamps: dict[int, object], yields: list[int], contexts: list[int] | None,
+                meta_line: int | None, modified: float) -> None:
+    """Add `when` to each issue that names a line: the UTC epoch seconds, inclusive, outside which
+    the record changes no figure; None leaves that side open.
+
+    stamps holds the raw timestamps by line, in file order; yields the lines that gave an event.
+    contexts (Codex only, else None) holds the lines whose turn_context set the model, and meta_line
+    the line of the session_meta. modified is the modification time of the file read.
+
+    A record reaches to the next one that yields an event, for Codex the first after the next
+    turn_context; without it, to the end of the file. Timestamps can go backwards, so every one up
+    to there counts. Before the session_meta it stays open: the lost line may have named another
+    session, whose forks are not known."""
+    dated = [issue for issue in issues if "line" in issue]
+    if not dated:
+        return
+    times = {line: value for line, raw in stamps.items() if (value := recorded_time(raw)) is not None}
+    lines, values = list(times), list(times.values())
+    for issue in dated:
+        line, reach = issue["line"], None
+        start = line
+        if contexts is not None:
+            following = bisect_right(contexts, line)
+            start = (contexts[following] if following < len(contexts)
+                     and meta_line is not None and meta_line < line else None)
+        if start is not None:
+            following = bisect_right(yields, start)
+            if following < len(yields) and yields[following] in times:
+                reach = yields[following]
+        before, after = bisect_left(lines, line), bisect_right(lines, line)
+        ahead = values[after:] if reach is None else values[after:bisect_right(lines, reach)]
+        if reach is None:
+            ahead.append(modified)
+        own = times.get(line)
+        if own is not None:
+            low, high = min([own, *ahead]), max([own, *ahead])
+        else:
+            low = min([values[before - 1], *values[after:]]) if before else None
+            high = max([*ahead, *values[:before]])
+        margin = WHEN_MARGIN if contexts is None or reach is None or own is None else 0
+        unnamed = contexts is not None and (meta_line is None or line < meta_line)
+        issue["when"] = [None if low is None else low - margin, None if unnamed else high + margin]
 
 
 def read_jsonl(path: Path, issues: list[dict], digest: object, codex: bool = False) -> Iterator[tuple[int, dict]]:
@@ -252,6 +309,14 @@ def parse(path: Path, source: dict, config: dict) -> Parsed:
     settings: dict = {}
     codex_copy: dict = {}
     meta_line = 0
+    # What dating the issues needs: raw timestamps by line, and the lines that gave an event or a model.
+    stamps: dict[int, object] = {}
+    yields: list[int] = []
+    contexts: list[int] = []
+    # Codex `info: null` readings: whether model output came before, those awaiting a counter, those excused.
+    output = False
+    awaiting: list[int] = []
+    excused: set[int] = set()
     if kind == "claude":
         sidecar = path.with_suffix(".meta.json")
         if sidecar.is_file():
@@ -276,6 +341,8 @@ def parse(path: Path, source: dict, config: dict) -> Parsed:
         return finish(events, issues, digest.hexdigest(), 1)
     for line, row in read_jsonl(path, issues, digest, kind == "codex"):
         last_line = line
+        if "timestamp" in row:
+            stamps[line] = row["timestamp"]
         try:
             if kind == "normalized":
                 values = dict(row)
@@ -319,14 +386,25 @@ def parse(path: Path, source: dict, config: dict) -> Parsed:
                                     claude_tokens(usage), "point", at=timestamp(row.get("timestamp")),
                                     speed=service_option(usage.get("speed"), "standard"),
                                     geo=service_option(usage.get("inference_geo"), "global")))
+                yields.append(line)
             elif kind == "codex":
                 payload = row.get("payload") or {}
                 if row.get("type") == "session_meta" and not meta:
                     meta, meta_line = payload, line
                 if row.get("type") == "turn_context" and payload.get("model"):
                     model = str(payload["model"])
+                    contexts.append(line)
+                # Anything but a user, system or developer message; a tool's result implies a call.
+                if row.get("type") == "response_item" and not (isinstance(payload, dict) and payload.get("type") == "message"
+                                                             and payload.get("role") in ("user", "system", "developer")):
+                    output = True
                 if row.get("type") != "event_msg" or payload.get("type") != "token_count":
                     continue
+                if "info" in payload and payload["info"] is None and isinstance(payload.get("rate_limits"), dict):
+                    if output:
+                        awaiting.append(line)
+                    else:
+                        excused.add(line)
                 info = payload.get("info") or {}
                 current = info.get("total_token_usage")
                 if not isinstance(current, dict) or not meta.get("id"):
@@ -334,10 +412,12 @@ def parse(path: Path, source: dict, config: dict) -> Parsed:
                     continue
                 vector = {k: optional_number(current.get(k)) for k in CODEX_COUNTS}
                 if previous == vector:
+                    excused.update(awaiting)
                     continue
                 if previous is not None and any(a is not None and b is not None and b < a for a, b in zip(previous.values(), vector.values())):
                     issues.append({"code": "counter_reset_unresolved", "line": line})
                     previous = vector
+                    awaiting.clear()  # A later total may not hold what was spent before the reset.
                     continue
                 delta = {k: v - ((previous or {}).get(k) or 0) if v is not None and (previous is None or previous[k] is not None) else None
                          for k, v in vector.items()}
@@ -363,6 +443,8 @@ def parse(path: Path, source: dict, config: dict) -> Parsed:
                                     f"codex:{parent_id}" if parent_id else None, role, role_basis,
                                     codex_tokens(delta), "point", at=timestamp(row.get("timestamp")), unit="counter_delta",
                                     origin_keys=origin_keys, base_keys=base_keys))
+                yields.append(line)
+                excused.update(awaiting)
                 if forked:
                     codex_copy.update(parent=forked, meta_line=meta_line)
                 if base_keys:
@@ -414,6 +496,21 @@ def parse(path: Path, source: dict, config: dict) -> Parsed:
                                 cli_usd=money(usage.get("costUSD")) if len(models) > 1 else result_cost, unit="run_model_total"))
     elif kind == "claude_stream":
         issues.append({"code": "final_result_missing"})
+    if excused:
+        issues[:] = [i for i in issues if not (i["code"] == "missing_counter_identity" and i["line"] in excused)]
+    if issues and kind in ("claude", "codex"):
+        date_issues(issues, stamps, yields, contexts if kind == "codex" else None,
+                    meta_line if meta else None, path.stat().st_mtime)
+        if kind == "codex":
+            # After a reset the counter can pass again through a total it had: the two requests share
+            # a key and merge into the earlier one, so a later loss can change it.
+            reset = min((i["line"] for i in issues if i["code"] == "counter_reset_unresolved"), default=float("inf"))
+            repeated = len({e.key for e in events}) < len(events)
+            for issue in issues:
+                if "when" in issue and (repeated or issue["line"] > reset and issue["code"] != "counter_reset_unresolved"):
+                    issue["when"][0] = None
+            if not events and isinstance(meta, dict) and meta.get("id"):
+                codex_copy["run"] = str(meta["id"])
     return finish(events, issues, digest.hexdigest(), last_line)
 
 
@@ -469,6 +566,13 @@ def readable_forms(path: Path, source: dict) -> list[Path]:
         return [packed]
     # The newer form wins, the plain one on a tie, and is also what a failed `.zst` falls back to.
     return [packed, path] if packed.stat().st_mtime_ns > path.stat().st_mtime_ns else [path]
+
+
+def newer_form_unread(path: Path, source: dict, read_mtime_ns: int) -> bool:
+    """A plain rollout was read and its newer compressed form could not be, for want of zstd."""
+    packed = Path(f"{path}.zst")
+    return (source["kind"] == "codex" and path.suffix == ".jsonl" and zstd_module() is None
+            and not excluded(str(packed), source) and packed.is_file() and packed.stat().st_mtime_ns > read_mtime_ns)
 
 
 def validate_config(config: dict) -> None:
@@ -545,6 +649,8 @@ def ingest(store: Store, config: dict) -> dict:
                             raise ValueError("source_changed_during_import")
                         if physical != forms[0]:  # The newer form failed: figures may have gone down.
                             parsed.issues.append({"code": "compressed_form_unreadable"})
+                        if newer_form_unread(path, source, before.st_mtime_ns):
+                            parsed.issues.append({"code": "newer_compressed_form_unread"})
                         break
                     except (OSError, *SHAPE_ERRORS, *decompression_errors()):
                         if physical == forms[-1]:

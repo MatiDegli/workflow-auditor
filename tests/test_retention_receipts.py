@@ -3,6 +3,7 @@ from copy import deepcopy
 from pathlib import Path
 from unittest import mock
 import io
+import os
 import json
 import tempfile
 import unittest
@@ -58,7 +59,8 @@ MAIN_EXPECTED = {
          'agent': 'codex:run', 'role': 'lead', 'role_basis': 'structural_root'}),
     # All three faults (empty_alias, null_role, numeric_provider) had this result.
     'test_18_import_checks_receipt': (
-        [], [{'code': 'invalid_accounting_record', 'line': 1, 'exception': 'ValueError'}], None),
+        [], [{'code': 'invalid_accounting_record', 'line': 1, 'exception': 'ValueError',
+              'when': [1792489800.0, 1792500600.0]}], None),
     'test_19_raw_root_cwd': (
         [{**MAIN_EVENT, 'repo': 'root-alias'}], [], {**MAIN_ATTRIBUTION, 'repo': 'root-alias'}),
 }
@@ -127,6 +129,7 @@ class ReceiptTests(unittest.TestCase):
         self.path = Path(self.source['roots'][0])
         rows = [self.row] if rows is None else rows
         self.path.write_text(''.join(json.dumps(r)+'\n' for r in rows))
+        os.utime(self.path, (1792500000, 1792500000))  # An undated end of file uses it.
         ingest(self.store, self.config)
         self.snapshot = self.store.sources()[0]
         return self.snapshot['receipt']

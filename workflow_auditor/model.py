@@ -237,3 +237,14 @@ def merge_intervals(intervals: list[tuple[float, float]]) -> list[tuple[float, f
         else:
             result.append((start, end))
     return result
+
+
+def issue_touches(issue: dict, since: float | None, until: float | None, descendants: bool) -> bool:
+    """Whether a source issue can affect a selection. Only dates excuse one, never a filter: an
+    unreadable line can be the only one of its repo or model. With descendants none is excused,
+    because a lost record of any date can remove the link that makes an agent a descendant."""
+    if descendants or not issue.get("when"):
+        return True
+    low, high = issue["when"]  # Inclusive; None is open. since is inclusive and until exclusive, as for events.
+    return not ((since is not None and high is not None and high < since) or
+                (until is not None and low is not None and low >= until))

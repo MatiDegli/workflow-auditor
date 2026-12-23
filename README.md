@@ -335,6 +335,30 @@ prompt, a tool call or a human turn. Client and provider are kept apart: Codex r
 `codex` and provider `z.ai`. The attribution basis (registration, native metadata, or inference from
 the model name) is published; it does not prove which account was billed.
 
+### Source issues of Claude and Codex files
+
+A Codex `token_count` with `info: null` and `rate_limits` is a `missing_counter_identity` issue
+only when model output, or a tool's result, comes before it in the file and no readable counter
+follows it before any counter reset. Otherwise nothing is reported.
+
+An issue can carry `when: [low, high]` in `coverage.source_issues[]`: UTC epoch seconds, inclusive,
+`null` for an open side, estimating when the skipped record could have changed a figure. An issue
+without it can affect any date. It comes from the timestamps around the record, or the file's
+modification time when no event follows, with ten minutes more on each side where those are less
+certain. It is widened when other files hold the same responses, the same run or a fork of it, and
+has no end when the file does not say which Codex session it holds. It
+can miss a line that cannot be read and was written far out of time order, and copies of a response
+that carry different times. An unreadable line does not name its session: in a Claude file that
+holds several, one whose only line was lost is not widened over what it shares.
+
+`report` and `series` withhold totals for an issue unless its `when` lies wholly outside the dates
+of the selection: before `--since`, or at or after `--until`. Each series period is judged by its own
+dates; `runs`, `context`, `categories` and `compare` follow the same rule. Only dates excuse an
+issue: a repository, model or agent filter never does. With `--descendants` every issue counts,
+because a lost record of any date can remove the link that makes an agent a descendant.
+`coverage.source_issues[]` still lists every issue; `coverage.source_issues_outside_selection`, and
+the same field in a series period, counts those outside and is present only above zero.
+
 ### Compressed Codex rollouts
 
 Codex compresses cold rollouts from `X.jsonl` to `X.jsonl.zst`. Both are forms of one source, named
@@ -345,7 +369,9 @@ plain one on a tie, and the plain one also when the newer `.zst` fails; the sour
 `compressed_form_unreadable`, which makes the report `partial` because figures may have gone down.
 A damaged or truncated `.zst` alone is a failed import that keeps the previous snapshot. Codex
 writes no checksum in its `.zst` files, so some damage passes unnoticed. Without zstd, or with
-`*.zst` excluded, an older plain file beside a newer `.zst` is read, and figures may be lower. An
+`*.zst` excluded, an older plain file beside a newer `.zst` is read, and figures may be lower.
+Without zstd the source then carries `newer_compressed_form_unread`, which makes the report
+`partial` and cannot be acknowledged; an exclusion raises nothing. An
 `exclude` pattern matching `X.jsonl` drops both forms; one matching only the `.zst` name, such as
 `*.zst`, drops that form and retires nothing already captured. A compressed rollout is parsed again
 at every ingest, like a plain one.
@@ -440,7 +466,8 @@ include transcript text. Statuses:
 - `partial`: a source, reconciliation, time or import problem. Known subtotals are shown, and
   totals and rates that would imply full coverage are withheld, agent-hours, project hours and
   parallelism included. A problem in a primary source can withhold rates for other selections of
-  the same database; that is a deliberate, conservative choice.
+  the same database; that is a deliberate, conservative choice. Source issues do not when their
+  `when` lies outside the dates (see "Source issues of Claude and Codex files").
 
 Queries read one SQLite snapshot, each file's update is transactional, and an interrupted import
 keeps the report `partial`. One importer runs at a time; this is not a concurrent multi-host
@@ -487,7 +514,10 @@ lapsed and `issue_absent` disclosures show
 `stored_registration` and `stored_sha256`, which can be used to correct the entry. Retained files
 match only when the captured snapshot verifies.
 
-Matched issues remain visible but stop blocking totals. With acknowledgments, `ready` means all
+Matched issues remain visible but stop blocking totals. In
+`coverage.acknowledgments.source_issue_counts`, `acknowledged` and `effective_blockers` count only
+issues inside the dates, so `total` is their sum plus those outside; `unknown_usage_accepted` is true
+only when an acknowledged issue is inside. With acknowledgments, `ready` means all
 supported metrics are available subject to the accepted gap; `ready_with_missing_metrics` still has
 metric limits; `partial` still has another integrity blocker. Released totals use unchanged recorded
 amounts, and unknown usage may be missing; after `fork_parent_missing`, copied usage may also be

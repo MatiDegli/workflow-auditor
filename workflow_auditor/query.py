@@ -11,7 +11,7 @@ import re
 
 from .labels import UNLABELED, Labels
 from .acknowledgments import Acknowledgments, FIELDS, match_acknowledgments
-from .model import INFORMATIONAL, MISMATCH, Event, PRICED_FIELDS, TOKEN_FIELDS, merge_intervals, money
+from .model import INFORMATIONAL, MISMATCH, Event, PRICED_FIELDS, TOKEN_FIELDS, issue_touches, merge_intervals, money
 from .store import Store
 
 
@@ -339,7 +339,7 @@ def _load(store: Store) -> _Loaded:
     for i in issues:
         if i["code"] == "speed_geo_mismatch":
             mismatched[i["event"]].update(i.get("sources", []))
-    sources = store.sources()
+    sources = store.sources(widened=True)
     primary = [s for s in sources if s.get("primary", True)]
     from .retention import snapshot_problem
     config = store.config()
@@ -391,7 +391,10 @@ def _view(loaded: _Loaded, selection: Selection, book: dict, selected: list[Even
     overlap = {key for key, kinds in granularity.items() if kinds == {"point", "aggregate"}}
     withheld = [e for e in selected if (e.provider, e.run, e.model) in overlap]
     selected = [e for e in selected if (e.provider, e.run, e.model) not in overlap]
-    effective_issues = [issue for index, issue in enumerate(loaded.source_issues) if index not in matched]
+    touching = {index for index, issue in enumerate(loaded.source_issues)
+                if issue_touches(issue, selection.since, selection.until, selection.descendants)}
+    effective_issues, acknowledged = touching - matched, touching & matched
+    outside = len(loaded.source_issues) - len(touching)
     trust = not (loaded.conflicts or effective_issues or loaded.bad_sources or omitted["unknown_time"] or
                  (selection.descendants and tree_issues) or
                  loaded.import_state["state"] != "complete" or overlap)
@@ -419,9 +422,9 @@ def _view(loaded: _Loaded, selection: Selection, book: dict, selected: list[Even
         acknowledgment_entry = {"file_sha256": acknowledgments.sha256,
                                "entries": {state: sum(d["disposition"] == state for d in dispositions)
                                            for state in ("matched", "lapsed", "unmatched")},
-                               "source_issue_counts": {"total": len(loaded.source_issues), "acknowledged": len(matched),
+                               "source_issue_counts": {"total": len(loaded.source_issues), "acknowledged": len(acknowledged),
                                                        "effective_blockers": len(effective_issues)},
-                               "release_basis": "unchanged_recorded_amounts", "unknown_usage_accepted": bool(matched),
+                               "release_basis": "unchanged_recorded_amounts", "unknown_usage_accepted": bool(acknowledged),
                                "dispositions": [{**{key: getattr(entry, key) for key in FIELDS}, **disposition}
                                                 for entry, disposition in zip(acknowledgments.entries, dispositions)]}
     return {"schema": "workflow_auditor.report.v1", "status": ("ready_with_missing_metrics" if metric_limits else "ready") if trust else "partial",
@@ -443,6 +446,7 @@ def _view(loaded: _Loaded, selection: Selection, book: dict, selected: list[Even
                          **({"labels": labels_entry} if labels_entry is not None else {}),
                          **({"acknowledgments": acknowledgment_entry} if acknowledgment_entry is not None else {}),
                          "conflicts": loaded.conflicts, "source_issues": loaded.source_issues,
+                         **({"source_issues_outside_selection": outside} if outside else {}),
                          "copied_responses_reattributed": sum(e.key in loaded.reattributed for e in selected),
                          "speed_geo_mismatches": [{"event": k, "sources": sorted(loaded.mismatched[k])}
                                                   for k in sorted({e.key for e in selected} & loaded.mismatched.keys())],
@@ -902,6 +906,8 @@ def _series(store: Store, selection: Selection, every: str, tz: str | None, pric
         if selection.group_by:
             period["groups"] = view["groups"]
         period["omitted"] = view["coverage"]["omitted"]
+        if "source_issues_outside_selection" in view["coverage"]:
+            period["source_issues_outside_selection"] = view["coverage"]["source_issues_outside_selection"]
         if "acknowledgments" in view["coverage"]:
             period["acknowledgments"] = {key: view["coverage"]["acknowledgments"][key]
                                          for key in ("entries", "source_issue_counts")}

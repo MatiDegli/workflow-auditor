@@ -18,6 +18,7 @@ class Store:
         adopt an existing file without the auditor schema."""
         self._snapshot_active = False
         self._snapshot_events = None
+        self._widened: dict[str, list[dict]] = {}  # By source, its issues as events() widened them.
         self.codex_history: dict = {"issues": [], "coverage": {}}  # Filled by events().
         path = Path(path)
         existing = path.exists()
@@ -177,10 +178,12 @@ class Store:
             self.db.execute("INSERT INTO sources VALUES (?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET status=excluded.status,detail=excluded.detail",
                             (source_id, registration, path, None, status, json.dumps(detail)))
 
-    def sources(self, include_retired: bool = False) -> list[dict]:
+    def sources(self, include_retired: bool = False, widened: bool = False) -> list[dict]:
+        # widened: with the windows the last events() widened. A report asks for them; what is stored never has them.
         active = {s["name"] for s in self.config().get("sources", [])}
         return [{"id": r[0], "registration": r[1], "path": r[2], "sha256": r[3],
-                 "status": r[4], **json.loads(r[5])}
+                 "status": r[4], **json.loads(r[5]),
+                 **({"issues": self._widened[r[0]]} if widened and r[0] in self._widened else {})}
                 for r in self.db.execute("SELECT id,registration,path,sha256,status,detail FROM sources ORDER BY id")
                 if (not active or r[1] in active) and (include_retired or r[4] != "retired")]
 
@@ -312,13 +315,22 @@ class Store:
         parents = {c["parent"] for c in lineage.values() if "parent" in c}
         seen_parents: set[str] = set()
         copies: dict[str, int] = {}  # Skipped event key -> input tokens.
-        copy_files, continued, unbased = set(), set(), set()
+        copy_files, continued, unbased = set(), set(), {}  # unbased: source -> time of its starting row.
+        runs: dict[str, set[str]] = defaultdict(set)  # Per source, the runs of its rows.
+        spans: dict[str, dict[str, tuple[float, float]]] = defaultdict(dict)  # Per run and source, its first and last row.
+        copied_until: dict[str, list[float | None]] = defaultdict(list)  # Per fork file, its copied counters' times.
         for source_id, payload in self.db.execute("SELECT source_id,payload FROM observations ORDER BY source_id,event_key"):
             if source_id in kinds:
                 data = json.loads(payload)
                 if parents and data["run"] in parents:  # Under any kind, as for the keys.
                     seen_parents.add(data["run"])
+                runs[source_id].add(data["run"])
+                if data.get("at") is not None:
+                    first, last = spans[data["run"]].get(source_id, (data["at"], data["at"]))
+                    spans[data["run"]][source_id] = min(first, data["at"]), max(last, data["at"])
                 if lineage and kinds[source_id] == "codex":
+                    if "origin_keys" in data:
+                        copied_until[source_id].append(data.get("at"))
                     if "origin_keys" in data and not observed.isdisjoint(data["origin_keys"]):
                         copies[data["key"]] = data["tokens"]["input_total"] or 0
                         copy_files.add(paths[source_id])
@@ -328,7 +340,10 @@ class Store:
                         if seen == {data["key"]}:  # A zero request: its base is its own total, so another file must hold it.
                             seen = {s for (s,) in self.db.execute("SELECT source_id FROM observations WHERE event_key=?", (data["key"],))
                                     if s in kinds and paths[s] != paths[source_id]}
-                        (continued if seen else unbased).add(source_id)
+                        if seen:
+                            continued.add(source_id)
+                        else:
+                            unbased[source_id] = data.get("at")
                 event = Event.from_data(data)
                 grouped[event.key].append(event)
                 claude[event.key] = claude.get(event.key, True) and kinds[source_id] == "claude"
@@ -368,9 +383,50 @@ class Store:
             events.append(event)
             issues.extend({"code": code, "event": key, **({"sources": self._paths(key, paths)} if code == "speed_geo_mismatch" else {})}
                           for code in conflicts)
-        missing = [(sid, {"code": "fork_parent_missing", "line": c["meta_line"]}) for sid, c in lineage.items()
-                   if "parent" in c and c["parent"] not in seen_parents]
-        missing += [(sid, {"code": "counter_base_missing", "line": lineage[sid]["base_line"]}) for sid in sorted(unbased)]
+        def until(times: list[float | None]) -> dict:  # Open before; no window when a time is unknown.
+            return {"when": [None, max(times)]} if times and None not in times else {}
+
+        missing = [(sid, {"code": "fork_parent_missing", "line": c["meta_line"], **until(copied_until[sid])})
+                   for sid, c in lineage.items() if "parent" in c and c["parent"] not in seen_parents]
+        missing += [(sid, {"code": "counter_base_missing", "line": lineage[sid]["base_line"], **until([unbased[sid]])})
+                    for sid in sorted(unbased)]
+        # A loss in one file can move another file's event, beyond the window its own records give.
+        forks: dict[str, set[str]] = defaultdict(set)  # Per run, the runs of the files forked from it.
+        for sid, c in lineage.items():
+            if "parent" in c:
+                forks[c["parent"]] |= runs[sid]
+        shared: dict[str, tuple[float, float] | None] = {}  # Per Claude source, the span of its runs' responses that other runs hold too.
+
+        def shared_span(source_id: str) -> tuple[float, float] | None:
+            if source_id not in shared:
+                times = [e.at for k in set().union(*(held[r] for r in runs[source_id])) if len({e.run for e in grouped[k]}) > 1
+                         for e in grouped[k] if e.at is not None]
+                shared[source_id] = (min(times), max(times)) if times else None
+            return shared[source_id]
+
+        def widen(source_id: str, issue: dict) -> dict:
+            if "when" not in issue:
+                return issue
+            low, high = issue["when"]
+            named = runs.get(source_id) or {r for r in [lineage.get(source_id, {}).get("run")] if r}
+            if not named:  # A file that names no run: any other file may hold the same one.
+                low, high = low if kinds[source_id] == "codex" else None, None
+            elif kinds[source_id] == "codex":
+                # What this file lost, another file of the run or a fork of it counts at its own time.
+                others = [span for r in named if spans[r].keys() - {source_id} for span in spans[r].values()]
+                if low is not None:  # Equal totals of one run merge into the earliest.
+                    low = min([low, *(first for first, _ in others)])
+                if high is not None:
+                    high = max([high, *(last for r in named for s, (_, last) in spans[r].items() if s != source_id),
+                                *(last for r in named for fork in forks[r] for _, last in spans[fork].values())])
+            elif span := shared_span(source_id):  # Which run owns a shared response can change.
+                low = None if low is None else min(low, span[0])
+                high = None if high is None else max(high, span[1])
+            return {**issue, "when": [low, high]}
+
+        self._widened = {s["id"]: [widen(s["id"], i) for i in s["issues"]] for s in primary
+                         if any("when" in i for i in s.get("issues", []))}
+        missing = [(sid, widen(sid, issue)) for sid, issue in missing]
         coverage = {}
         if copies:
             coverage["copied_codex_history"] = {"files": len(copy_files), "events": len(copies),

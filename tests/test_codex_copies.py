@@ -167,12 +167,16 @@ class CodexCopyTests(unittest.TestCase):
         self.assertEqual(result["coverage"]["copied_codex_history"]["events"], 1)
 
     def test_09_missing_parent_outside_window_and_acknowledged(self):
-        """Fault: the issue follows the window, or cannot be acknowledged."""
+        """Fault: the issue withholds a window it cannot affect, releases one it can, or cannot be acknowledged."""
         self.rollout("fork", "f", [1000], forked="p")
         self.ingest()
         later = Selection(since=START + 3600)
-        self.assertEqual(self.report(later)["status"], "partial")
-        result = self.report(later, acknowledgments=self.acknowledge("fork_parent_missing", 1))
+        outside = self.report(later)
+        self.assertNotEqual(outside["status"], "partial")
+        self.assertEqual(self.codes(outside), [("fork_parent_missing", 1)])
+        self.assertEqual(outside["coverage"]["source_issues_outside_selection"], 1)
+        self.assertEqual(self.report()["status"], "partial")
+        result = self.report(acknowledgments=self.acknowledge("fork_parent_missing", 1))
         self.assertNotEqual(result["status"], "partial")
         self.assertEqual(result["coverage"]["acknowledgments"]["entries"]["matched"], 1)
 

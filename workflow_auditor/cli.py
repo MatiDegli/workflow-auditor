@@ -14,7 +14,7 @@ from .adapters import ingest, local_path, validate_config
 from .acknowledgments import parse_acknowledgments
 from .labels import read_labels
 from .model import timestamp
-from .present import text_compare, text_report, text_series, unknown_usage, zstd_note
+from .present import acknowledged_count, text_compare, text_report, text_series, unknown_usage, zstd_note
 from .query import UNPRICED_REASONS, Selection, category_breakdown, compare_periods, context_sizes, report, run_ranking, series
 from .store import Store
 
@@ -64,8 +64,8 @@ def markdown(result: dict) -> str:
 
     boundary_note = "- Crossing aggregates are withheld from tokens and prices, never prorated; agent-hours stay blank unless they carry their own activity evidence."
     acknowledgment = result.get("coverage", {}).get("acknowledgments")
-    matched = acknowledgment["entries"]["matched"] if acknowledgment else 0
-    accepted = f"Source issues acknowledged: {matched}; {unknown_usage(result.get('coverage', {}))}."
+    acknowledged = acknowledged_count(result.get("coverage", {}))
+    accepted = f"Source issues acknowledged: {acknowledged}; {unknown_usage(result.get('coverage', {}), result.get('selection'))}."
     qualification = accepted + " Released totals use unchanged recorded amounts."
 
     def disclosure():
@@ -74,8 +74,10 @@ def markdown(result: dict) -> str:
         lines = ["", "## Source issue acknowledgments", "",
                  f"File SHA-256: {acknowledgment['file_sha256']}.",
                  "; ".join(f"{state}: {count}" for state, count in acknowledgment["entries"].items()) + "."]
-        if not matched:
+        if not acknowledgment["entries"]["matched"]:
             lines.append("No acknowledgment applied.")
+        elif not acknowledged:
+            lines.append("No acknowledged source issue is inside the dates.")
         keys = ("registration", "path", "sha256", "code", "line", "disposition", "explanation",
                 "stored_registration", "stored_sha256")
         lines += ["", "| " + " | ".join(keys) + " |", "| " + " | ".join("---" for _ in keys) + " |"]
@@ -236,15 +238,15 @@ def markdown(result: dict) -> str:
                 cells = ([", ".join(f"{k}={v}" for k, v in row["group"].items()).replace("|", "\\|") if row is not None else ""]
                          if grouped else []) + [
                     period["start_local"] + ("*" if period["clipped"] else ""),
-                    period["status"] + (" (source issues acknowledged)" if period.get("acknowledgments", {}).get("entries", {}).get("matched") else ""), str(summary["events"]),
+                    period["status"] + (" (source issues acknowledged)" if acknowledged_count(period) else ""), str(summary["events"]),
                     display(summary["activity"]["agent_hours"]), str(summary["tokens"]["input_total"]),
                     str(summary["tokens"]["output_total"]), costs(summary)]
                 lines.append("| " + " | ".join(cells) + " |")
         lines += ["", "`*` marks a period clipped to the range.",
                   "For field-level coverage and provenance, use the JSON series report."]
-        if matched:
+        if acknowledged:
             # The warning sits beside the table only when some period actually releases totals.
-            sentence = qualification if any(p["status"] != "partial" for p in result["periods"]) else accepted
+            sentence = qualification if any(p["status"] != "partial" and acknowledged_count(p) for p in result["periods"]) else accepted
             lines.insert(next(i for i, line in enumerate(lines) if line.startswith("| ")), sentence + "\n")
         if result["coverage"]["omitted"]["aggregate_crosses_boundary"] or any(p["omitted"]["aggregate_crosses_boundary"] for p in result["periods"]):
             lines.append(boundary_note)
@@ -255,6 +257,8 @@ def markdown(result: dict) -> str:
         return "```json\n" + json.dumps(result, indent=2) + "\n```\n"
     summary = result["summary"]
     hours = summary["activity"]
+    outside = result["coverage"].get("source_issues_outside_selection", 0)
+    outside = f" ({outside} outside the dates)" if outside else ""
     lines = ["# Workflow accounting", "", f"Status: {result['status']}. Registered sources only; estimates are not billing.", "",
              f"UTC window: [{result['selection']['since_utc']}, {result['selection']['until_exclusive_utc']}). Unbounded endpoints are null.", "",
              f"Activity method: {hours['method']}. Parallel agents add to agent-hours.",
@@ -262,7 +266,7 @@ def markdown(result: dict) -> str:
              f"Project activity hours: {display(hours['project_active_hours'])}; parallelism: {display(hours['parallelism'])}.", "",
              "| Group | Events | Agent-hours | Input tokens | Output tokens | List estimate | List estimate / agent-hour |",
              "| --- | ---: | ---: | ---: | ---: | --- | --- |"]
-    if matched:
+    if acknowledged:
         lines[2] += " " + (accepted if result["status"] == "partial" else qualification)
     for row in result["groups"]:
         label = ", ".join(f"{k}={v}" for k, v in row["group"].items()).replace("|", "\\|")
@@ -276,7 +280,7 @@ def markdown(result: dict) -> str:
               *unpriced_models(result["coverage"]),
               f"- Aggregates/agents without activity evidence: {len(hours['agents_or_aggregates_missing_activity'])}.",
               f"- Omitted by time/boundary/filter: {json.dumps(result['coverage']['omitted'])}.",
-              f"- Unavailable primary sources: {result['coverage']['unavailable_primary_sources']}; source issues: {len(result['coverage']['source_issues'])}; conflicts: {len(result['coverage']['conflicts'])}; copied responses reattributed: {result['coverage']['copied_responses_reattributed']}.",
+              f"- Unavailable primary sources: {result['coverage']['unavailable_primary_sources']}; source issues: {len(result['coverage']['source_issues'])}{outside}; conflicts: {len(result['coverage']['conflicts'])}; copied responses reattributed: {result['coverage']['copied_responses_reattributed']}.",
               f"- Copies that disagree on speed or geo, unpriced: {len(result['coverage']['speed_geo_mismatches'])}.",
               f"- Group activity totals additive for this selection: {result['group_activity_totals_are_additive']}. Use the global summary when false."]
     labels = result["coverage"].get("labels")

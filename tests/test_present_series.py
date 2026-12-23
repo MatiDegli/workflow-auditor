@@ -195,7 +195,7 @@ class SeriesCompareTests(unittest.TestCase):
         self.put(); r = series(self.store, replace(self.selection, group_by=()), "1h", "UTC", acknowledgments=self.parsed())
         legend = "(ack) Source issues acknowledged in the period; unknown usage may be missing."
         self.assertIn(legend, p.text_series(r))
-        r["periods"][0]["acknowledgments"]["entries"]["matched"] = 0
+        r["periods"][0]["acknowledgments"]["source_issue_counts"]["acknowledged"] = 0
         self.assertNotIn(legend, p.text_series(r))
 
     def test_first_price_legend(self):
