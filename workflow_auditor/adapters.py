@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterator
 import hashlib
@@ -157,6 +157,35 @@ def codex_tokens(usage: dict) -> Tokens:
     return Tokens(*(optional_number(usage.get(k)) for k in CODEX_COUNTS))
 
 
+def counter_keys(session: str, vector: dict) -> tuple[str, ...]:
+    # Where counters are compared across files, a null cache write and 0 are the same value.
+    written = vector["cache_write_input_tokens"]
+    return tuple(identifier("codex_counter", session, {**vector, "cache_write_input_tokens": w})
+                 for w in ((None, 0) if written in (None, 0) else (written,)))
+
+
+def base_counter(total: dict, last: object) -> dict | None:
+    """The counter a file started from: its first total minus that request's usage, when above zero.
+    None also when the usage is missing or unusable."""
+    if not isinstance(last, dict):
+        return None
+    try:
+        codex_tokens(last)
+    except ValueError:
+        return None
+    base = {}
+    for name in CODEX_COUNTS:
+        above, used = total[name], last.get(name)
+        # Keys already treat a null and a 0 cache write alike, so either may stand for the other here.
+        if above is None and used is None or name == "cache_write_input_tokens" and not above and not used:
+            base[name] = None
+        elif above is None or used is None or used > above:
+            return None
+        else:
+            base[name] = above - used
+    return base if any(base.values()) else None
+
+
 def json_object(raw: str | bytes) -> dict:
     value = json.loads(raw)
     if not isinstance(value, dict):
@@ -171,6 +200,7 @@ class Parsed:
     digest: str
     raw_lines: int
     receipt: dict
+    codex_copy: dict = field(default_factory=dict)  # A fork's parent and the lines its issues name.
 
 
 def read_jsonl(path: Path, issues: list[dict], digest: object) -> Iterator[tuple[int, dict]]:
@@ -192,7 +222,7 @@ def parse(path: Path, source: dict, config: dict) -> Parsed:
     attribution = Attribution(source, config)
     def finish(events, issues, digest, lines):
         receipt = capture(source, digest, list(attribution.pairs.values()), attribution.replayable)
-        return Parsed(events, issues, digest, lines, receipt)
+        return Parsed(events, issues, digest, lines, receipt, codex_copy)
     issues: list[dict] = []
     events: list[Event] = []
     digest = hashlib.sha256()
@@ -203,6 +233,8 @@ def parse(path: Path, source: dict, config: dict) -> Parsed:
     last_result: dict | None = None
     result_cost: str | None = None
     settings: dict = {}
+    codex_copy: dict = {}
+    meta_line = 0
     if kind == "claude":
         sidecar = path.with_suffix(".meta.json")
         if sidecar.is_file():
@@ -273,12 +305,13 @@ def parse(path: Path, source: dict, config: dict) -> Parsed:
             elif kind == "codex":
                 payload = row.get("payload") or {}
                 if row.get("type") == "session_meta" and not meta:
-                    meta = payload
+                    meta, meta_line = payload, line
                 if row.get("type") == "turn_context" and payload.get("model"):
                     model = str(payload["model"])
                 if row.get("type") != "event_msg" or payload.get("type") != "token_count":
                     continue
-                current = (payload.get("info") or {}).get("total_token_usage")
+                info = payload.get("info") or {}
+                current = info.get("total_token_usage")
                 if not isinstance(current, dict) or not meta.get("id"):
                     issues.append({"code": "missing_counter_identity", "line": line})
                     continue
@@ -291,7 +324,7 @@ def parse(path: Path, source: dict, config: dict) -> Parsed:
                     continue
                 delta = {k: v - ((previous or {}).get(k) or 0) if v is not None and (previous is None or previous[k] is not None) else None
                          for k, v in vector.items()}
-                previous = vector
+                first, previous = previous is None, vector
                 sid = str(meta["id"])
                 parent_source = meta.get("source")
                 parent_id = parent_source.get("subagent", {}).get("thread_spawn", {}).get("parent_thread_id") if isinstance(parent_source, dict) else None
@@ -300,10 +333,23 @@ def parse(path: Path, source: dict, config: dict) -> Parsed:
                 prov, basis = provider(model, source, meta.get("model_provider"))
                 attribution.of(cwd=meta.get("cwd"), model=model,
                                recorded=meta.get("model_provider"), native=sid, agent=agent, root=not parent_id)
+                forked = meta.get("forked_from_id")
+                forked = forked if isinstance(forked, str) and forked != sid else None
+                origin_keys = counter_keys(forked, vector) if forked else ()
+                base_keys: tuple[str, ...] = ()
+                base = base_counter(vector, info.get("last_token_usage")) if first else None
+                if base:  # The file continues a session: only this request was spent in it.
+                    delta = info["last_token_usage"]
+                    base_keys = counter_keys(sid, base) + (counter_keys(forked, base) if forked else ())
                 events.append(Event(identifier("codex_counter", sid, vector), "codex", prov, basis, model,
                                     repo_name(meta.get("cwd"), source, config), sid, agent,
                                     f"codex:{parent_id}" if parent_id else None, role, role_basis,
-                                    codex_tokens(delta), "point", at=timestamp(row.get("timestamp")), unit="counter_delta"))
+                                    codex_tokens(delta), "point", at=timestamp(row.get("timestamp")), unit="counter_delta",
+                                    origin_keys=origin_keys, base_keys=base_keys))
+                if forked:
+                    codex_copy.update(parent=forked, meta_line=meta_line)
+                if base_keys:
+                    codex_copy["base_line"] = line
             elif kind == "claude_stream":
                 if row.get("type") == "system" and row.get("subtype") == "init" and not meta:
                     meta = {k: row.get(k) for k in ("session_id", "cwd", "model")}
@@ -450,6 +496,7 @@ def ingest(store: Store, config: dict) -> dict:
                 store.replace_source(source_id, source["name"], str(path), parsed.digest, parsed.events,
                                      {"kind": source["kind"], "raw_lines": parsed.raw_lines, "issues": parsed.issues, "receipt": parsed.receipt,
                                       "matching_roots": provenance.get(str(path), []),
+                                      **({"codex_copy": parsed.codex_copy} if parsed.codex_copy else {}),
                                       "membership_settings": membership_settings(source),
                                       "role_metadata": "sidecar agentType or explicit configuration", "bytes": before.st_size}, primary)
                 imported += 1

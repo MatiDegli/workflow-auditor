@@ -178,6 +178,13 @@ def when(value):
     return dt.strftime("%a %b %d %Y %H:%M" + (":%S" if dt.second else "") + " UTC")
 
 
+def unknown_usage(cov):
+    """What an acknowledged issue leaves open; a missing fork parent can also leave copies counted."""
+    entries = (cov.get("acknowledgments") or {}).get("dispositions", [])
+    twice = any(e["disposition"] == "matched" and e["code"] == "fork_parent_missing" for e in entries)
+    return "unknown usage may be missing" + (" or counted more than once" if twice else "")
+
+
 def report_footer(result, block):
     s, cov = result["summary"], result["coverage"]
     act = s["activity"]
@@ -214,6 +221,11 @@ def history_footer(cov, block):
     ack = cov.get("acknowledgments")
     if rotation.get("files"):
         block("Notes", f"Retained rotation: {counted(rotation['files'], 'files')} ({count(rotation['primary_files'])} primary); {counted(rotation['observations'], 'stored observations before deduplication')}")
+    copies, continued = cov.get("copied_codex_history"), cov.get("continued_codex_sessions")
+    if copies:
+        block("Notes", f"Copied Codex history, not counted (whole database): {counted(copies['files'], 'files')}; {counted(copies['events'], 'events')}; {count(copies['input_tokens'])} input tokens")
+    if continued:
+        block("Notes", f"Continued Codex sessions, counted from their first request (whole database): {counted(continued['files'], 'files')}")
     excluded, inactive = cov.get("retained_history_excluded", []), cov.get("inactive_registrations", [])
     if excluded:
         block("Notes", f"Membership exclusions: {counted(len(excluded), 'captured files')}; {counted(sum(x['observations'] for x in excluded), 'stored observations excluded from active totals')}")
@@ -291,7 +303,7 @@ def text_report(result, width=100, color=False, unicode=True):
     ack = cov.get("acknowledgments")
     matched = ack["entries"]["matched"] if ack else 0
     if matched:
-        block("", f"Source issues acknowledged: {matched}; unknown usage may be missing." + ("" if partial else " Released totals use unchanged recorded amounts."), "33")
+        block("", f"Source issues acknowledged: {matched}; {unknown_usage(cov)}." + ("" if partial else " Released totals use unchanged recorded amounts."), "33")
     out += [""] + report_table(result, width, color, unicode)
     report_footer(result, block)
     out += ["", "Exact values and provenance: --format json"]
@@ -347,7 +359,7 @@ def text_series(result, width=100, color=False, unicode=True):
     out += [""] + table(head, rows, [k in ("number", "money") for k in kinds], width, color=color, kinds=kinds, unicode=unicode) + [""]
     notes = [(any(p["status"] == "partial" for p in periods), "Partial periods show known subtotals."),
              (any(p["clipped"] for p in periods), "* Clipped to the range."),
-             (any("(ack)" in r[1] for r in rows), "(ack) Source issues acknowledged in the period; unknown usage may be missing."),
+             (any("(ack)" in r[1] for r in rows), f"(ack) Source issues acknowledged in the period; {unknown_usage(cov)}."),
              (any(c.endswith("+") for r in rows for c in r[2+len(keys)+4:]), plus_legend(units))]
     for on, note in notes:
         if on:
@@ -358,7 +370,7 @@ def text_series(result, width=100, color=False, unicode=True):
     issues_block(cov, block)
     ack = cov.get("acknowledgments")
     if ack and ack["entries"]["matched"]:
-        block("Notes", f"Source issues acknowledged: {ack['entries']['matched']}; unknown usage may be missing." + (" Released totals use unchanged recorded amounts." if any(p["status"] != "partial" for p in periods) else ""), "33")
+        block("Notes", f"Source issues acknowledged: {ack['entries']['matched']}; {unknown_usage(cov)}." + (" Released totals use unchanged recorded amounts." if any(p["status"] != "partial" for p in periods) else ""), "33")
     if cov["omitted"]["aggregate_crosses_boundary"] or any(p["omitted"]["aggregate_crosses_boundary"] for p in periods):
         block("Notes", "Crossing aggregates are withheld from tokens and prices, never prorated; agent-hours stay blank unless they carry their own activity evidence.")
     history_footer(cov, block)

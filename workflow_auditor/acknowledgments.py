@@ -11,7 +11,8 @@ if TYPE_CHECKING:
 
 SCHEMA = "workflow_auditor.acknowledgments.v1"
 CODES = frozenset(("invalid_json", "json_record_not_object", "invalid_accounting_record",
-                   "missing_response_identity", "missing_counter_identity", "router_request_id_missing"))
+                   "missing_response_identity", "missing_counter_identity", "router_request_id_missing",
+                   "fork_parent_missing", "counter_base_missing"))
 FIELDS = ("registration", "path", "sha256", "code", "line")
 
 

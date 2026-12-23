@@ -8,7 +8,7 @@ import re
 import stat
 
 # Bump only the kind whose parsing semantics changed.
-ADAPTER_VERSIONS = dict.fromkeys(('claude', 'codex', 'glm_report', 'claude_stream', 'router', 'normalized'), 1)
+ADAPTER_VERSIONS = {**dict.fromkeys(('claude', 'glm_report', 'claude_stream', 'router', 'normalized'), 1), 'codex': 2}
 RESULT_FIELDS = {'repo', 'provider', 'provider_basis', 'agent', 'role', 'role_basis', 'included'}
 INPUT_FIELDS = {'cwd', 'fallback', 'model', 'recorded_provider', 'native_agent', 'agent', 'agent_type', 'root', 'explicit'}
 

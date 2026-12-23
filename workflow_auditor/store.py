@@ -18,6 +18,7 @@ class Store:
         adopt an existing file without the auditor schema."""
         self._snapshot_active = False
         self._snapshot_events = None
+        self.codex_history: dict = {"issues": [], "coverage": {}}  # Filled by events().
         path = Path(path)
         existing = path.exists()
         if readonly and not existing:
@@ -34,7 +35,7 @@ class Store:
                 version = self.db.execute("SELECT value FROM metadata WHERE key='schema_version'").fetchone() if TABLES <= tables else None
                 if version is None:
                     raise ValueError(f"Not a workflow-auditor database: {path}")
-                if version[0] != "1":
+                if version[0] not in ("1", "2"):  # 2: some row holds Codex copy keys.
                     raise ValueError("Unsupported database schema")
             if not readonly:
                 self._initialize()
@@ -142,6 +143,8 @@ class Store:
             self.db.execute("INSERT OR REPLACE INTO sources VALUES (?,?,?,?,?,?)",
                             (source_id, registration, path, digest, "imported", json.dumps(detail)))
             self.db.executemany("INSERT INTO observations VALUES (?,?,?)", observations)
+            if any(e.origin_keys or e.base_keys for e in events):
+                self.db.execute("UPDATE metadata SET value='2' WHERE key='schema_version'")
 
     def replay_receipts(self, source: dict, config: dict) -> None:
         from .retention import receipt_matches
@@ -285,9 +288,32 @@ class Store:
         grouped: dict[str, list[Event]] = defaultdict(list)
         claude: dict[str, bool] = {}  # Copy rules apply only when every observation is from a Claude transcript.
         held: dict[str, set[str]] = defaultdict(set)  # Per run, the Claude responses it holds.
+        # Codex counters copied from another rollout. Every primary key is collected before any row
+        # is skipped, so a fork of a fork resolves against its immediate parent.
+        lineage = {s["id"]: s["codex_copy"] for s in primary if s.get("kind") == "codex" and "codex_copy" in s}
+        observed = {key for source_id, key in self.db.execute("SELECT source_id,event_key FROM observations")
+                    if source_id in kinds} if lineage else set()
+        parents = {c["parent"] for c in lineage.values() if "parent" in c}
+        seen_parents: set[str] = set()
+        copies: dict[str, int] = {}  # Skipped event key -> input tokens.
+        copy_files, continued, unbased = set(), set(), set()
         for source_id, payload in self.db.execute("SELECT source_id,payload FROM observations ORDER BY source_id,event_key"):
             if source_id in kinds:
-                event = Event.from_data(json.loads(payload))
+                data = json.loads(payload)
+                if parents and data["run"] in parents:  # Under any kind, as for the keys.
+                    seen_parents.add(data["run"])
+                if lineage and kinds[source_id] == "codex":
+                    if "origin_keys" in data and not observed.isdisjoint(data["origin_keys"]):
+                        copies[data["key"]] = data["tokens"]["input_total"] or 0
+                        copy_files.add(paths[source_id])
+                        continue
+                    if "base_keys" in data:
+                        seen = observed.intersection(data["base_keys"])
+                        if seen == {data["key"]}:  # A zero request: its base is its own total, so another file must hold it.
+                            seen = {s for (s,) in self.db.execute("SELECT source_id FROM observations WHERE event_key=?", (data["key"],))
+                                    if s in kinds and paths[s] != paths[source_id]}
+                        (continued if seen else unbased).add(source_id)
+                event = Event.from_data(data)
                 grouped[event.key].append(event)
                 claude[event.key] = claude.get(event.key, True) and kinds[source_id] == "claude"
                 if kinds[source_id] == "claude":
@@ -326,6 +352,17 @@ class Store:
             events.append(event)
             issues.extend({"code": code, "event": key, **({"sources": self._paths(key, paths)} if code == "speed_geo_mismatch" else {})}
                           for code in conflicts)
+        missing = [(sid, {"code": "fork_parent_missing", "line": c["meta_line"]}) for sid, c in lineage.items()
+                   if "parent" in c and c["parent"] not in seen_parents]
+        missing += [(sid, {"code": "counter_base_missing", "line": lineage[sid]["base_line"]}) for sid in sorted(unbased)]
+        coverage = {}
+        if copies:
+            coverage["copied_codex_history"] = {"files": len(copy_files), "events": len(copies),
+                                                "input_tokens": sum(copies.values())}
+        if continued:
+            coverage["continued_codex_sessions"] = {"files": len({paths[s] for s in continued})}
+        # Set with every computation, so it always matches the events returned beside it.
+        self.codex_history = {"issues": [(sid, paths[sid], issue) for sid, issue in missing], "coverage": coverage}
         if self._snapshot_active:
             self._snapshot_events = (events, issues)
         return events, issues

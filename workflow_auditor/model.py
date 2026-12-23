@@ -101,6 +101,9 @@ class Event:
     speed: str = "unknown"
     geo: str = "unknown"
     unit: str = "response"
+    # Codex copied counters: the keys this counter, or its file's starting counter, can have elsewhere.
+    origin_keys: tuple[str, ...] = ()
+    base_keys: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         identities = (self.key, self.client, self.provider, self.provider_basis, self.model,
@@ -123,12 +126,19 @@ class Event:
         object.__setattr__(self, "cli_usd", money(self.cli_usd))
 
     def data(self) -> dict:
-        return asdict(self)
+        data = asdict(self)
+        for name in ("origin_keys", "base_keys"):
+            if not data[name]:  # Left out so that other stored rows keep their bytes.
+                del data[name]
+        return data
 
     @classmethod
     def from_data(cls, data: dict) -> Event:
         data = dict(data)
         data["tokens"] = Tokens(**data["tokens"])
+        if "origin_keys" in data or "base_keys" in data:
+            for name in ("origin_keys", "base_keys"):
+                data[name] = tuple(data.get(name, ()))
         return cls(**data)
 
 

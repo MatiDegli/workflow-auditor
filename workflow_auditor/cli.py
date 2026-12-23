@@ -14,7 +14,7 @@ from .adapters import ingest, local_path, validate_config
 from .acknowledgments import parse_acknowledgments
 from .labels import read_labels
 from .model import timestamp
-from .present import text_compare, text_report, text_series
+from .present import text_compare, text_report, text_series, unknown_usage
 from .query import UNPRICED_REASONS, Selection, category_breakdown, compare_periods, context_sizes, report, run_ranking, series
 from .store import Store
 
@@ -65,7 +65,7 @@ def markdown(result: dict) -> str:
     boundary_note = "- Crossing aggregates are withheld from tokens and prices, never prorated; agent-hours stay blank unless they carry their own activity evidence."
     acknowledgment = result.get("coverage", {}).get("acknowledgments")
     matched = acknowledgment["entries"]["matched"] if acknowledgment else 0
-    accepted = f"Source issues acknowledged: {matched}; unknown usage may be missing."
+    accepted = f"Source issues acknowledged: {matched}; {unknown_usage(result.get('coverage', {}))}."
     qualification = accepted + " Released totals use unchanged recorded amounts."
 
     def disclosure():
@@ -93,6 +93,11 @@ def markdown(result: dict) -> str:
         excluded = coverage.get("retained_history_excluded", [])
         if excluded:
             lines.append(f"- Membership exclusions: {len(excluded)} captured files; {sum(s['observations'] for s in excluded)} stored observations excluded from active totals.")
+        copies, continued = coverage.get("copied_codex_history"), coverage.get("continued_codex_sessions")
+        if copies:
+            lines.append(f"- Copied Codex history, not counted (whole database): {copies['files']} files; {copies['events']} events; {copies['input_tokens']} input tokens.")
+        if continued:
+            lines.append(f"- Continued Codex sessions, counted from their first request (whole database): {continued['files']} files.")
         inactive = coverage.get("inactive_registrations", [])
         if inactive:
             lines.append(f"- Inactive registrations: {len(inactive)}; {sum(s['captured_files'] for s in inactive)} captured files; {sum(s['observations'] for s in inactive)} stored observations excluded from active totals.")

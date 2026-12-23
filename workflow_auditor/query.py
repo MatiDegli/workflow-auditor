@@ -328,6 +328,7 @@ class _Loaded:
     rotated: dict
     inactive_history: list
     source_issue_origins: list[str] = field(default_factory=list)
+    codex_history: dict = field(default_factory=dict)  # Coverage entries, only the non-empty ones.
 
 
 def _load(store: Store) -> _Loaded:
@@ -367,11 +368,14 @@ def _load(store: Store) -> _Loaded:
         for issue in s.get("issues", []) + s.get("collection_issues", []) + ([{"code": problems[s["id"]]}] if s["id"] in problems else []):
             source_issues.append({"source": s["path"], **issue})
             origins.append(s["id"])
+    for sid, path, issue in store.codex_history["issues"]:
+        source_issues.append({"source": path, **issue})
+        origins.append(sid)
     return _Loaded(events, conflicts, reattributed, mismatched, store.config(), sources, source_issues,
                    [s for s in primary if s["status"] != "imported" and not (s["status"] == "rotated"
                     and s["id"] not in problems and not s.get("collection_issues"))], store.import_state(),
                    sorted(excluded, key=lambda s: (s["registration"], s["source_id"])), rotation if rotated or problems else {},
-                   store.inactive_registrations(), origins)
+                   store.inactive_registrations(), origins, store.codex_history["coverage"])
 
 
 def _view(loaded: _Loaded, selection: Selection, book: dict, selected: list[Event],
@@ -435,6 +439,7 @@ def _view(loaded: _Loaded, selection: Selection, book: dict, selected: list[Even
                          **({"retained_history_excluded": loaded.excluded_history} if loaded.excluded_history else {}),
                          **({"rotated_sources": loaded.rotated} if loaded.rotated else {}),
                          **({"inactive_registrations": loaded.inactive_history} if loaded.inactive_history else {}),
+                         **loaded.codex_history,
                          **({"labels": labels_entry} if labels_entry is not None else {}),
                          **({"acknowledgments": acknowledgment_entry} if acknowledgment_entry is not None else {}),
                          "conflicts": loaded.conflicts, "source_issues": loaded.source_issues,
@@ -540,7 +545,8 @@ def _run_ranking(store: Store, selection: Selection, price_book: dict | None, to
 CONTEXT_INTERPRETATION = ("A request is the word for a sized event: a selected point event with a known input size, kept apart by "
                           "size_basis, the unit of its event.",
                           "size_basis counter_delta (Codex) is the difference between two readings of a cumulative counter: the first "
-                          "reading of a file carries everything before it, equal readings are skipped, and a lost reading merges two requests.",
+                          "reading of a file carries everything before it, except in forks and continued sessions, whose copied counters are "
+                          "not counted; equal readings are skipped, and a lost reading merges two requests.",
                           "size_basis response (Claude) is one response; a response whose usage is reported only per iteration is sized as "
                           "the sum of its iterations.",
                           "size_basis router_request (Router) takes its size from billedInputTokens, or from inputTokens when the row has "

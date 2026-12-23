@@ -119,7 +119,7 @@ adapter (see Adapters); `size_basis` (`Basis` in Markdown) is the unit of the ev
 
 - `counter_delta` (Codex): the difference between two readings of a cumulative counter. The first
   reading of a file carries everything before it, equal readings are skipped, and a lost reading
-  merges two requests.
+  merges two requests. Forks and continued sessions are the exceptions (see Copied Codex counters).
 - `response` (Claude): one response. A response whose usage is reported only per iteration is sized
   as the sum of its iterations.
 - `router_request` (Router): the size comes from `billedInputTokens`, or from `inputTokens` when the
@@ -324,7 +324,7 @@ is computed separately; `group_activity_totals_are_additive` says whether the ro
 | `kind` | Source | Unit and limits |
 | --- | --- | --- |
 | `claude` | Native JSONL under `.claude/projects`, with the `.meta.json` sidecar | One response. Progressive blocks and copies are merged. Roles from `agentType` or explicit maps. |
-| `codex` | Native rollout JSONL | Delta of cumulative counters; keeps the first identity and native parent links. Unresolved counter resets are reported. |
+| `codex` | Native rollout JSONL | Delta of cumulative counters; keeps the first identity and native parent links. Unresolved counter resets are reported. Copied counters are not counted again. |
 | `glm_report` | `report.json` of registered attempts | Total per session plus attempt start. Distinct resumes are not merged. No per-agent activity. |
 | `claude_stream` | `--output-format stream-json` with `result.modelUsage` | Final total per model, helper models included once. No time detail. |
 | `router` | JSONL of requests with ID and tokens | Corroborating by default, left out of totals; primary only for an exclusive source of known coverage. |
@@ -353,6 +353,23 @@ that differ only in a known `speed` or `inference_geo` are kept unpriced and lis
 `coverage.speed_geo_mismatches`. Any other difference between copies (counters, client, provider,
 model, or attribution outside these rules) is a conflict and makes the report `partial`. A Claude
 row without `message.id` or `requestId` is a `missing_response_identity` issue.
+
+### Copied Codex counters
+
+A rollout can start with a total that another rollout already recorded. In a fork (`forked_from_id`
+in its first `session_meta`), a counter its parent also holds is not counted; only for this
+comparison a null cache write equals 0. In a file whose first total is above that request's
+`last_token_usage`, only the request counts; without a usable `last_token_usage` the whole total
+counts. `coverage.copied_codex_history` and `coverage.continued_codex_sessions` report these for the
+whole database, not only the selection; `input_tokens` is what the copied counters would have added,
+and a first counter above its request adds only the request. A fork with no observation of its
+parent session counts everything and raises `fork_parent_missing`; a continued file whose starting
+counter is not observed raises `counter_base_missing`. Both are source issues.
+
+A database that holds such rows moves to schema version 2, which earlier auditors refuse. Codex files
+are parsed again at the next ingest. A rotated Codex file imported by the earlier adapter cannot be,
+and makes the report `partial` with an adapter-version mismatch, because it may hold copied history.
+A retired Codex file imported by the earlier adapter cannot be restored once its file is gone.
 
 ## Prices, coverage and statuses
 
@@ -430,8 +447,9 @@ python3 audit.py report --db data/my-workflow.sqlite --acknowledgments my-acknow
 `report` and `series` accept the option; `compare` does not. Configuration is explicit on every
 invocation and is never persisted or discovered. An empty list behaves like omission. Each entry
 acknowledges one exact issue, limited to `invalid_json`, `json_record_not_object`,
-`invalid_accounting_record`, `missing_response_identity`, `missing_counter_identity` and
-`router_request_id_missing`. Reasons are never included in reports.
+`invalid_accounting_record`, `missing_response_identity`, `missing_counter_identity`,
+`router_request_id_missing`, `fork_parent_missing` and `counter_base_missing`. Reasons are never
+included in reports.
 
 Matching uses the captured database snapshot, without checking live files. If a file grows after
 ingest, its new live hash lapses against the stored snapshot; re-ingestion also lapses an old
@@ -441,11 +459,12 @@ lapsed and `issue_absent` disclosures show
 match only when the captured snapshot verifies.
 
 Matched issues remain visible but stop blocking totals. With acknowledgments, `ready` means all
-supported metrics are available subject to the accepted gap; `ready_with_missing_metrics` still
-has metric limits; `partial` still has another integrity blocker. Released totals use unchanged
-recorded amounts, and unknown usage may be missing. Acknowledgments supply no missing counters,
-prices or activity and do not undo boundary withholding. Lapsed or unmatched entries release
-nothing. Markdown qualifies affected statuses and discloses identities and the file digest.
+supported metrics are available subject to the accepted gap; `ready_with_missing_metrics` still has
+metric limits; `partial` still has another integrity blocker. Released totals use unchanged recorded
+amounts, and unknown usage may be missing; after `fork_parent_missing`, copied usage may also be
+counted more than once. Acknowledgments supply no missing counters, prices or activity and do not
+undo boundary withholding. Lapsed or unmatched entries release nothing. Markdown qualifies affected
+statuses and discloses identities and the file digest.
 
 ### Deleted files and retained history
 
