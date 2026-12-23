@@ -1,0 +1,110 @@
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="{{POLICY}}">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<title>Agent-hours report</title>
+<style>{{STYLE}}</style>
+</head>
+<body>
+<noscript><p class="w">This report is drawn by a script inside this file. Allow scripts for the file to see it.</p></noscript>
+
+<header id="bar">
+  <div class="w">
+    <a class="brand" href="#top" aria-label="workflow-auditor, back to the top">
+      <span class="name">workflow-auditor</span>
+      <span class="live num" id="brand-live" aria-hidden="true"></span>
+    </a>
+    <div class="island" id="island">
+      <button class="summary num" id="summary" type="button" aria-expanded="false" aria-controls="controls">
+        <span class="dots" id="summary-dots"></span>
+        <span id="summary-text"></span>
+        <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M1.5 4L6 8.5 10.5 4"/></svg>
+      </button>
+      <div class="controls" id="controls">
+        <fieldset class="segments" id="period" aria-label="Period"></fieldset>
+        <fieldset class="segments" id="tool" aria-label="Tool"></fieldset>
+        <div class="extra" id="other" hidden></div>
+        <label class="switch" id="hide-label"><input type="checkbox" role="switch" id="hide">Hide names on screen</label>
+      </div>
+    </div>
+  </div>
+</header>
+
+<main class="w">
+  <div class="hero" id="top">
+    <h1 id="headline"></h1>
+    <p class="lead" id="lead"></p>
+  </div>
+
+  <div class="tile" id="daily">
+    <div class="read">
+      <div><p class="cap" id="read-label"></p><p class="big num" id="read-value"></p></div>
+      <div><dl class="legend" id="legend"></dl><p class="slight num" id="slight"></p></div>
+    </div>
+    <div class="plot intro" id="plot" tabindex="0" role="slider" aria-label="Agent-hours per day">
+      <div id="grid"></div>
+      <div class="cols" id="cols"></div>
+      <div class="average" id="average"></div>
+    </div>
+    <div class="dates" id="dates" aria-hidden="true"></div>
+    <details>
+      <summary>Show as a table<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M4 1.5L8.5 6 4 10.5"/></svg></summary>
+      <div class="scroll" id="day-table" tabindex="0" role="region" aria-label="Agent-hours per day, table"></div>
+    </details>
+  </div>
+  <dl class="facts" id="facts"></dl>
+  <p class="aside known">Known part, not totals.</p>
+
+  <section id="runs-section">
+    <h2>Agents, side by side. <span>The largest runs, each on one clock.</span></h2>
+    <div class="tile runs" id="runs-tile">
+      <div class="list" id="runs"></div>
+      <div class="detail">
+        <h3 id="run-title"></h3>
+        <p class="cap" id="run-when"></p>
+        <dl class="run-facts" id="run-facts"></dl>
+        <div class="timeline" id="timeline" tabindex="0" role="slider" aria-label="Moment of the run"></div>
+        <details>
+          <summary>Show as a table<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M4 1.5L8.5 6 4 10.5"/></svg></summary>
+          <div class="scroll" id="agent-table" tabindex="0" role="region" aria-label="Agents of the run, table"></div>
+        </details>
+        <div id="run-notes"></div>
+      </div>
+    </div>
+    <div class="tile none" id="runs-none"></div>
+  </section>
+
+  <section id="hours-section">
+    <h2>Where the hours went. <span>By repository, by kind of work and by model.</span></h2>
+    <div class="tile"><h3>Repositories <small class="known">known part</small></h3><div id="repos"></div></div>
+    <div class="two" id="two">
+      <div class="tile"><h3>Kind of work <small class="known">known part</small></h3><div id="roles"></div></div>
+      <div class="tile"><h3>Models <small class="known">known part</small></h3><div class="models" id="models"></div></div>
+    </div>
+  </section>
+
+  <section id="notes-section">
+    <h2>What this report could not see.</h2>
+    <div class="tile notes"><ul id="notes"></ul></div>
+  </section>
+</main>
+
+<nav class="tabs" id="tabs" aria-label="Sections">
+  <a href="#top"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19v-6M12 19V5M19 19v-9"/></svg>Overview</a>
+  <a href="#runs-section"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h9M8 12h12M6 18h8"/></svg>Runs</a>
+  <a href="#hours-section"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.2"/><path d="M12 7.4V12l3 2"/></svg>Hours</a>
+  <a href="#notes-section"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 4h11v16h-11zM9.5 9h5M9.5 13h5"/></svg>Notes</a>
+</nav>
+
+<footer class="w">
+  <p>An agent-hour is one agent working for one hour. Three agents working for one hour make three. <span id="prices"></span></p>
+  <p id="made"></p>
+</footer>
+<div id="tip" hidden></div>
+
+<script type="application/json" id="data">{{DATA}}</script>
+<script>{{SCRIPT}}</script>
+</body>
+</html>

@@ -19,6 +19,8 @@ from .present import acknowledged_count, text_compare, text_report, text_series,
 from .status_words import explain, report_pointer, series_status
 from .query import UNPRICED_REASONS, Selection, category_breakdown, compare_periods, context_sizes, report, run_ranking, series
 from .store import Store
+from .visual import figures
+from .visual_page import check_output, document, write
 
 UNPRICED_WORDS = {"model_not_in_price_book": "not in the price book", "missing_counter": "missing counter",
                   "speed_geo_mismatch": "speed or geo mismatch", "no_matching_tier": "no matching tier"}
@@ -457,6 +459,15 @@ def main(argv: list[str] | None = None) -> int:
         if command == "compare":
             for option in ("before-start", "before-end", "after-start", "after-end"):
                 sub.add_argument("--" + option, required=True)
+    page = commands.add_parser("html", help="Write the visual report: one HTML file, opened from disk")
+    page.add_argument("--db", type=Path, required=True)
+    page.add_argument("--output", type=Path, required=True, help="The file to write; only an earlier visual report is replaced")
+    page.add_argument("--until", help="Exclusive ISO timestamp, explicit UTC offset required (default: the end of the last day with data)")
+    page.add_argument("--tz", default="UTC", help="Zone of the days: IANA name or fixed offset; write a negative offset attached: --tz=-03:00")
+    page.add_argument("--prices", help="Revalue with another dated price book: a file, in-force, or the name of a shipped book")
+    page.add_argument("--labels", type=Path, help="Per-user task labels file; its names become the titles of the runs")
+    page.add_argument("--acknowledgments", type=Path, help="Explicit source-issue acknowledgments file")
+    page.add_argument("--hide-names", action="store_true", help="Leave the names of repositories, tasks, custom roles and private providers out of the file; model names stay")
     args = parser.parse_args(argv)
     store = None
     try:
@@ -477,8 +488,11 @@ def main(argv: list[str] | None = None) -> int:
             store = Store(args.db)
             result = ingest(store, config)
         else:
+            if args.command == "html":
+                check_output(args.output)  # Before the work, and again when writing.
+            else:
+                sel = selection(args)
             store = Store(args.db, readonly=True)
-            sel = selection(args)
             prices = None if args.prices is None else load(resolve_price_book(args.prices, Path(args.prices)))
             acknowledgments = None
             if getattr(args, "acknowledgments", None) is not None:
@@ -487,7 +501,15 @@ def main(argv: list[str] | None = None) -> int:
                 except OSError:
                     raise ValueError("acknowledgments file cannot be read") from None
                 acknowledgments = parse_acknowledgments(raw)
-            if args.command == "report":
+            if args.command == "html":
+                data = figures(store, timestamp(args.until) if args.until else None, args.tz, prices,
+                               read_labels(args.labels) if args.labels else None, acknowledgments, args.hide_names)
+                write(args.output, document(data))
+                statuses = "; ".join(f"{p['n']} days: {p['views'][0]['status']}" for p in data["periods"])
+                print(f"Visual report to {data['until']} ({data['zone']}). {statuses}.")
+                print(args.output.resolve())
+                return 0
+            elif args.command == "report":
                 result = report(store, sel, prices, acknowledgments=acknowledgments)
             elif args.command == "series":
                 if not args.every:

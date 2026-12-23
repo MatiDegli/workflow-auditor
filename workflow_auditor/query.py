@@ -4,6 +4,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+from typing import NamedTuple
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import bisect
 import math
@@ -141,8 +142,8 @@ def select(events: list[Event], selection: Selection, assignment=None, crossers=
     return selected, omitted, issues
 
 
-def activity(events: list[Event], selection: Selection, trustworthy: bool = True) -> dict:
-    # Totals need every event's activity and a trustworthy selection; known subtotals always show.
+def agent_intervals(events: list[Event], selection: Selection) -> tuple[dict[str, list[tuple[float, float]]], set[str]]:
+    """The merged activity intervals of each agent, clipped to the selection, and who has no activity evidence."""
     intervals: dict[str, list[tuple[float, float]]] = defaultdict(list)
     missing: set[str] = set()
     for e in events:
@@ -160,7 +161,12 @@ def activity(events: list[Event], selection: Selection, trustworthy: bool = True
         end = min(end, selection.until) if selection.until is not None else end
         if end > start:
             intervals[e.agent].append((start, end))
-    merged = {a: merge_intervals(values) for a, values in intervals.items()}
+    return {a: merge_intervals(values) for a, values in intervals.items()}, missing
+
+
+def activity(events: list[Event], selection: Selection, trustworthy: bool = True) -> dict:
+    # Totals need every event's activity and a trustworthy selection; known subtotals always show.
+    merged, missing = agent_intervals(events, selection)
     seconds = {a: sum(end - start for start, end in values) for a, values in merged.items()}
     agent_hours = sum(seconds.values()) / 3600
     project = sum(b - a for a, b in merge_intervals([i for values in merged.values() for i in values])) / 3600
@@ -227,7 +233,7 @@ def known_zero_usage(event: Event) -> bool:
 
 
 def metrics(events: list[Event], selection: Selection, book: dict, trustworthy: bool,
-            crossers=(), boundary: bool = False) -> dict:
+            crossers=(), boundary: bool = False, quote_of=value, hours: dict | None = None) -> dict:
     consumption_complete = trustworthy and not boundary
     totals, known, missing_counts = {}, {}, {}
     for field_name in TOKEN_FIELDS:
@@ -235,7 +241,8 @@ def metrics(events: list[Event], selection: Selection, book: dict, trustworthy: 
         known[field_name] = sum(v for v in values if v is not None)
         missing_counts[field_name] = sum(v is None for v in values)
         totals[field_name] = known[field_name] if not missing_counts[field_name] and consumption_complete else None
-    hours = activity(events + list(crossers), selection, trustworthy)
+    if hours is None:  # A caller that has counted them for the same events can give them.
+        hours = activity(events + list(crossers), selection, trustworthy)
     denominator = hours["agent_hours"]
     prices: dict[str, list[Decimal]] = defaultdict(lambda: [Decimal(0), Decimal(0), Decimal(0)])
     zero, unpriced = 0, 0
@@ -244,7 +251,7 @@ def metrics(events: list[Event], selection: Selection, book: dict, trustworthy: 
         if known_zero_usage(e):
             zero += 1
             continue
-        quote = value(e, book)
+        quote = quote_of(e, book)
         if quote is None:
             unpriced += 1
         else:
@@ -378,11 +385,20 @@ def _load(store: Store) -> _Loaded:
                    store.inactive_registrations(), origins, store.codex_history["coverage"])
 
 
-def _view(loaded: _Loaded, selection: Selection, book: dict, selected: list[Event],
-          omitted: dict, tree_issues: list[dict], revalued: bool = False, assignment=None, crossers=(),
-          acknowledgments: Acknowledgments | None = None, dispositions=(), matched=frozenset()) -> dict:
-    labels_entry = ({"file_sha256": selection.labels.sha256, "labels": len(selection.labels.labels),
-                     **assignment.counts(selected)} if selection.labels is not None else None)
+class _Settled(NamedTuple):
+    """What a selection may count, and whether its totals can be trusted."""
+    selected: list  # Without the withheld overlaps.
+    withheld: list
+    overlap: set  # (provider, run, model)
+    touching: set  # Indexes of the source issues that can affect the selection.
+    effective_issues: set
+    acknowledged: set
+    trust: bool
+    boundary: bool
+
+
+def _settle(loaded: _Loaded, selection: Selection, selected: list[Event], omitted: dict, tree_issues: list[dict],
+            matched=frozenset()) -> _Settled:
     # A run aggregate and its detailed requests are different views, not additive costs.
     # Without a verified join, withhold the ambiguous run rather than choosing a cheaper view.
     granularity: dict[tuple, set[str]] = defaultdict(set)
@@ -394,11 +410,21 @@ def _view(loaded: _Loaded, selection: Selection, book: dict, selected: list[Even
     touching = {index for index, issue in enumerate(loaded.source_issues)
                 if issue_touches(issue, selection.since, selection.until, selection.descendants)}
     effective_issues, acknowledged = touching - matched, touching & matched
-    outside = len(loaded.source_issues) - len(touching)
     trust = not (loaded.conflicts or effective_issues or loaded.bad_sources or omitted["unknown_time"] or
                  (selection.descendants and tree_issues) or
                  loaded.import_state["state"] != "complete" or overlap)
-    boundary = bool(omitted["aggregate_crosses_boundary"])
+    return _Settled(selected, withheld, overlap, touching, effective_issues, acknowledged, trust,
+                    bool(omitted["aggregate_crosses_boundary"]))
+
+
+def _view(loaded: _Loaded, selection: Selection, book: dict, selected: list[Event],
+          omitted: dict, tree_issues: list[dict], revalued: bool = False, assignment=None, crossers=(),
+          acknowledgments: Acknowledgments | None = None, dispositions=(), matched=frozenset(), quote_of=value, hours=None) -> dict:
+    labels_entry = ({"file_sha256": selection.labels.sha256, "labels": len(selection.labels.labels),
+                     **assignment.counts(selected)} if selection.labels is not None else None)
+    selected, withheld, overlap, touching, effective_issues, acknowledged, trust, boundary = _settle(
+        loaded, selection, selected, omitted, tree_issues, matched)
+    outside = len(loaded.source_issues) - len(touching)
 
     def group_key(e):
         return tuple(assignment.of(e) if key == "label" else getattr(e, key) for key in selection.group_by)
@@ -409,11 +435,12 @@ def _view(loaded: _Loaded, selection: Selection, book: dict, selected: list[Even
         grouped[group_key(e)].append(e)
     for e in crossers:
         crossing_groups[group_key(e)].append(e)
-    groups = [{"group": dict(zip(selection.group_by, key)),
-               **metrics(rows, selection, book, trust, crossers=crossing_groups[key], boundary=boundary)}
+    summary = metrics(selected, selection, book, trust, crossers=crossers, boundary=boundary, quote_of=quote_of, hours=hours)
+    groups = [{"group": dict(zip(selection.group_by, key)),  # Without a dimension the one group is the summary.
+               **(metrics(rows, selection, book, trust, crossers=crossing_groups[key], boundary=boundary, quote_of=quote_of)
+                  if selection.group_by else summary)}
               for key, rows in sorted(grouped.items(), key=lambda pair: str(pair[0]))]
     roots = [s for s in loaded.config.get("sources", [])]
-    summary = metrics(selected, selection, book, trust, crossers=crossers, boundary=boundary)
     # A price book with no model looked nothing up, so no model is named; unpriced_events still counts.
     unpriced = unpriced_models(selected, book) if book.get("models") else []
     metric_limits = boundary or summary["activity"]["agent_hours"] is None or bool(summary["unpriced_events"])
@@ -832,6 +859,49 @@ def period_windows(kind: str, step: int, zone, since: float, until: float) -> li
     return [(max(b0, since), min(b1, until), b0 < since or b1 > until) for b0, b1 in windows]
 
 
+class _Windows:
+    """The events of one selection, ready to be cut into many periods."""
+
+    def __init__(self, loaded: _Loaded, selection: Selection, assignment=None):
+        children, self.tree_issues = hierarchy(loaded.events)
+        agents = resolve_agents(loaded.events, children, selection)
+        # Period-independent filters run once; per period, point events come from one binary search
+        # and only aggregates and untimed events are scanned. Labels are assigned once, then each
+        # period groups within itself.
+        passing, self.omitted_filters = [], 0
+        for position, e in enumerate(loaded.events):
+            if excluded(e, selection, agents) or (selection.label is not None and assignment.of(e) != selection.label):
+                self.omitted_filters += 1
+            else:
+                passing.append((position, e))
+        self.timed = sorted(((p, e) for p, e in passing if e.time_kind == "point" and e.at is not None), key=lambda pair: pair[1].at)
+        self.times = [e.at for _, e in self.timed]
+        self.rest = [(p, e) for p, e in passing if not (e.time_kind == "point" and e.at is not None)]
+        self.unknown = sum(1 for _, e in self.rest
+                           if (e.at is None if e.time_kind == "point" else e.start is None or e.end is None))
+
+    def events(self, start: float, end: float, crossers=None) -> tuple[list[Event], dict]:
+        lo, hi = bisect.bisect_left(self.times, start), bisect.bisect_left(self.times, end)
+        chosen = list(self.timed[lo:hi])
+        omitted = {"outside_window": len(self.timed) - (hi - lo), "unknown_time": self.unknown,
+                   "aggregate_crosses_boundary": 0, "filters": self.omitted_filters}
+        for position, e in self.rest:
+            if e.time_kind == "point":
+                continue  # Untimed point events are counted above, once for every period.
+            if e.start is None or e.end is None:
+                continue  # Aggregates without a full interval are the unknown_time counted above.
+            if e.end <= start or e.start >= end:
+                omitted["outside_window"] += 1
+            elif e.start < start or e.end > end:
+                omitted["aggregate_crosses_boundary"] += 1
+                if crossers is not None:
+                    crossers.append(e)
+            else:
+                chosen.append((position, e))
+        chosen.sort(key=lambda pair: pair[0])
+        return [e for _, e in chosen], omitted
+
+
 class SeriesResult(dict):
     """A series result, with what its periods withheld, for the words; never serialized."""
     overlapping: set  # (provider, run)
@@ -855,49 +925,12 @@ def _series(store: Store, selection: Selection, every: str, tz: str | None, pric
     dispositions, matched = match_acknowledgments(acknowledgments, loaded) if acknowledgments is not None else ([], set())
     book = price_book if price_book is not None else loaded.config.get("prices", {})
     assignment = selection.labels.assign(loaded.events) if selection.labels is not None else None
-    children, tree_issues = hierarchy(loaded.events)
-    agents = resolve_agents(loaded.events, children, selection)
-    # Period-independent filters run once; per period, point events come from one binary search
-    # and only aggregates and untimed events are scanned. Labels are assigned once, then each
-    # period groups within itself.
-    passing, omitted_filters = [], 0
-    for position, e in enumerate(loaded.events):
-        if excluded(e, selection, agents) or (selection.label is not None and assignment.of(e) != selection.label):
-            omitted_filters += 1
-        else:
-            passing.append((position, e))
-    timed = sorted(((p, e) for p, e in passing if e.time_kind == "point" and e.at is not None), key=lambda pair: pair[1].at)
-    times = [e.at for _, e in timed]
-    rest = [(p, e) for p, e in passing if not (e.time_kind == "point" and e.at is not None)]
-    unknown = sum(1 for _, e in rest
-                  if (e.at is None if e.time_kind == "point" else e.start is None or e.end is None))
-
-    def window_events(start: float, end: float, crossers=None) -> tuple[list[Event], dict]:
-        lo, hi = bisect.bisect_left(times, start), bisect.bisect_left(times, end)
-        chosen = list(timed[lo:hi])
-        omitted = {"outside_window": len(timed) - (hi - lo), "unknown_time": unknown,
-                   "aggregate_crosses_boundary": 0, "filters": omitted_filters}
-        for position, e in rest:
-            if e.time_kind == "point":
-                continue  # Untimed point events are counted above, once for every period.
-            if e.start is None or e.end is None:
-                continue  # Aggregates without a full interval are the unknown_time counted above.
-            if e.end <= start or e.start >= end:
-                omitted["outside_window"] += 1
-            elif e.start < start or e.end > end:
-                omitted["aggregate_crosses_boundary"] += 1
-                if crossers is not None:
-                    crossers.append(e)
-            else:
-                chosen.append((position, e))
-        chosen.sort(key=lambda pair: pair[0])
-        return [e for _, e in chosen], omitted
-
+    in_window = _Windows(loaded, selection, assignment)
     overlapping, crossing = set(), set()
 
     def period_view(start: float, end: float, crossers: list) -> dict:
-        events, omitted = window_events(start, end, crossers=crossers)
-        return _view(loaded, replace(selection, since=start, until=end), book, events, omitted, tree_issues,
+        events, omitted = in_window.events(start, end, crossers=crossers)
+        return _view(loaded, replace(selection, since=start, until=end), book, events, omitted, in_window.tree_issues,
                      revalued=price_book is not None, assignment=assignment, crossers=crossers,
                      acknowledgments=acknowledgments, dispositions=dispositions, matched=matched)
 

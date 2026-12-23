@@ -106,6 +106,28 @@ Choose explicitly with `--format text`, `json`, `markdown` or `auto` (the defaul
 Exact values and provenance live in JSON; use `--group-by` and filters such as
 `--repo example-app` or `--provider anthropic` for detail.
 
+### The visual report
+
+`html` writes one page with the last 7 and 28 days: agent-hours per day and tool, how many agents worked
+at once in the largest runs, list prices, and where the hours went.
+
+    python3 audit.py html --db data/example.sqlite --output data/report.html --labels examples/history/labels.json
+
+Open the file from disk. It needs no server and no network, and its security policy lets the browser
+make no request. The dates end with the last day that has data, or at `--until`; `--tz` sets the zone of
+the days. Its figures are those of `report`, `series` and `runs` for the same dates; where a figure is
+incomplete, the page says "at least", rounded down, or "unknown". When the totals are withheld, the headline
+and each panel say that they show the known part. The last section says why.
+
+The file holds the names of repositories, custom roles, providers and, with `--labels`, tasks. The switch on
+the page hides those of repositories, roles and tasks, and only on the screen. To share a report, make it with
+`--hide-names`: the file then has none of them, except providers on a short list of public ones. Model
+identifiers stay, and so does the time zone of `--tz`. A name that is a path keeps only its last part, with or
+without the option (`org/model` is not taken for a path, nor is a task's name), and the file holds no run or agent identifier and no
+log text. A new report is readable only by you; one that replaces an
+earlier report keeps its permissions, and any other file is refused. The page's font is Inter, under the SIL
+Open Font License (`workflow_auditor/page/inter/`).
+
 ### Runs ranked by list estimate
 
 `runs` ranks the runs of a selection by their known list estimate, per price unit: the total,
@@ -450,6 +472,8 @@ The price books ship inside the package, in `workflow_auditor/prices/`. The file
 names the book in force, in one line:
 `prices-YYYYMMDD.json`. That book is a dated list-price book, never updated from the Internet, and
 `init-config` writes `"price_book": "in-force"`, which means that book, looked up at each ingest.
+A configuration written before the books moved there names one at the repository root: set its
+`price_book` to `in-force`.
 Each model in the book names its source and the date its rates were read. A database stores the
 rates it was ingested with, so a new book applies from the next ingest, or at once with `--prices`.
 Moving the pointer to a new book is one line; the tests that pin the rates of the book in force
@@ -596,13 +620,11 @@ between clients without shared IDs, accepted outcomes, quota accounting and a we
 This is an early version. Its author uses it on Linux and WSL2 across their own repositories. The
 accounting rules are reviewed and tested; commands and output fields may still change.
 
-Delivered: rotation retention with verified receipts, emptied-folder suppression and inactive
-history disclosure.
+Delivered: rotation retention with verified receipts, emptied-folder suppression, inactive history
+disclosure, coverage gaps judged by the dates of a report, an installable package and the visual report.
 
 Planned, roughly in this order:
 
-- **Sharper coverage.**
-  - Each report will say which totals a known gap affects.
 - **Periods that cross a boundary.** Aggregates that span a report's edges will be disclosed with
   their known subtotals.
 - **Outcomes.** Agent-hours will be linked to accepted results, such as merged changes and
@@ -650,4 +672,5 @@ then says that names were not checked.
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+MIT. See [LICENSE](LICENSE). The page's font, Inter, is under the SIL Open Font License 1.1
+(`workflow_auditor/page/inter/OFL.txt`).

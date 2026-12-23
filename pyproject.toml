@@ -22,7 +22,7 @@ packages = ["workflow_auditor"]
 include-package-data = false
 
 [tool.setuptools.package-data]
-workflow_auditor = ["prices/PRICE_BOOK", "prices/prices-*.json"]
+workflow_auditor = ["prices/PRICE_BOOK", "prices/prices-*.json", "page/page.*", "page/inter/*"]
 
 [tool.setuptools.dynamic]
 version = { attr = "workflow_auditor.__version__" }
