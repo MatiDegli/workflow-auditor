@@ -1,4 +1,4 @@
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import closing, redirect_stderr, redirect_stdout
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
@@ -782,7 +782,7 @@ class DatabasePathTests(unittest.TestCase):
         self.config=self.root/'config.json'
         self.config.write_text(json.dumps({'sources':[{'name':'n','kind':'normalized','roots':[str(self.events)]}]}))
         self.foreign=self.root/'foreign.sqlite'
-        with sqlite3.connect(self.foreign) as db:db.execute('CREATE TABLE t(x)')
+        with closing(sqlite3.connect(self.foreign)) as db,db:db.execute('CREATE TABLE t(x)')  # `with db` only commits.
         self.text=self.root/'text.sqlite';self.text.write_text('not a database')
 
     def tearDown(self):self.tmp.cleanup()
@@ -794,7 +794,7 @@ class DatabasePathTests(unittest.TestCase):
 
     def state(self,path):
         if not path.exists():return None
-        with sqlite3.connect(f'file:{path}?mode=ro',uri=True) as db:
+        with closing(sqlite3.connect(f'file:{path}?mode=ro',uri=True)) as db:
             try:return sorted(r[0] for r in db.execute("SELECT name FROM sqlite_master"))
             except sqlite3.DatabaseError:return path.read_bytes()
 
