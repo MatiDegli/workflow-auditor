@@ -2,6 +2,8 @@
 
 Status: ready_with_missing_metrics. Registered sources only; estimates are not billing.
 
+- 1 event has no list price.
+
 UTC window: [None, None). Unbounded endpoints are null.
 
 Activity method: occupied_request_buckets_v1. Parallel agents add to agent-hours.

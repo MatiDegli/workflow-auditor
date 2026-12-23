@@ -79,7 +79,7 @@ class PresentTests(unittest.TestCase):
         r = self.view(group_by=("repo", "model", "agent")); r["groups"][0]["group"]["label"] = unsafe
         r["coverage"]["acknowledgments"] = report(self.store, self.selection, acknowledgments=self.parsed([{**self.entry, "path": "/synthetic/"+unsafe, "registration": unsafe}]))["coverage"]["acknowledgments"]
         text = self.output("--format", "text", result=r, env={"COLUMNS": "2000"})
-        self.assertEqual(text.count(p.clean(unsafe)), 6)
+        self.assertEqual(text.count(p.clean(unsafe)), 7)
         self.assertNotIn(fixtures.MARKER, text)
         self.assertIsNone(p.CONTROL.search(text.replace("\n", "")))
         self.assertEqual(p.clean(unsafe), "bad" + "?"*(len(unsafe)-3))

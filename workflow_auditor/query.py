@@ -832,6 +832,12 @@ def period_windows(kind: str, step: int, zone, since: float, until: float) -> li
     return [(max(b0, since), min(b1, until), b0 < since or b1 > until) for b0, b1 in windows]
 
 
+class SeriesResult(dict):
+    """A series result, with what its periods withheld, for the words; never serialized."""
+    overlapping: set  # (provider, run)
+    crossing: set  # event keys
+
+
 def series(store: Store, selection: Selection, every: str, tz: str | None, price_book: dict | None = None,
            acknowledgments: Acknowledgments | None = None) -> dict:
     with store.read_snapshot():
@@ -887,17 +893,21 @@ def _series(store: Store, selection: Selection, every: str, tz: str | None, pric
         chosen.sort(key=lambda pair: pair[0])
         return [e for _, e in chosen], omitted
 
-    def period_view(start: float, end: float) -> dict:
-        crossers = []
+    overlapping, crossing = set(), set()
+
+    def period_view(start: float, end: float, crossers: list) -> dict:
         events, omitted = window_events(start, end, crossers=crossers)
         return _view(loaded, replace(selection, since=start, until=end), book, events, omitted, tree_issues,
                      revalued=price_book is not None, assignment=assignment, crossers=crossers,
                      acknowledgments=acknowledgments, dispositions=dispositions, matched=matched)
 
-    coverage = period_view(selection.since, selection.until)
+    coverage = period_view(selection.since, selection.until, [])
     periods = []
     for start, end, clipped in windows:
-        view = period_view(start, end)
+        crossers = []
+        view = period_view(start, end, crossers)
+        crossing.update(e.key for e in crossers)
+        overlapping.update((provider, run) for provider, run, _ in view["coverage"]["aggregate_detail_overlaps"])
         period = {"start_utc": datetime.fromtimestamp(start, timezone.utc).isoformat(),
                   "end_utc": datetime.fromtimestamp(end, timezone.utc).isoformat(),
                   "start_local": datetime.fromtimestamp(start, zone).isoformat(),
@@ -912,11 +922,13 @@ def _series(store: Store, selection: Selection, every: str, tz: str | None, pric
             period["acknowledgments"] = {key: view["coverage"]["acknowledgments"][key]
                                          for key in ("entries", "source_issue_counts")}
         periods.append(period)
-    return {"schema": "workflow_auditor.series.v1", "every": every, "tz": tz or "UTC",
+    result = SeriesResult({"schema": "workflow_auditor.series.v1", "every": every, "tz": tz or "UTC",
             "since_utc": coverage["selection"]["since_utc"],
             "until_exclusive_utc": coverage["selection"]["until_exclusive_utc"],
             "selection": coverage["selection"], "price_basis": coverage["price_basis"],
-            "coverage": coverage["coverage"], "periods": periods}
+            "coverage": coverage["coverage"], "periods": periods})
+    result.overlapping, result.crossing = overlapping, crossing
+    return result
 
 
 def compare_periods(store: Store, before: Selection, after: Selection, price_book: dict | None = None) -> dict:

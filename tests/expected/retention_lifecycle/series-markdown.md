@@ -2,6 +2,10 @@
 
 Zone: UTC; every day. Registered sources only; estimates are not billing.
 
+Status: ready_with_missing_metrics, in 1 of 1 period.
+
+- 1 event has no list price.
+
 UTC range: [2026-10-20T00:00:00+00:00, 2026-10-21T00:00:00+00:00). Each period is the report over that window; edge periods are clipped to the range.
 
 | Local start | Status | Events | Agent-hours | Input tokens | Output tokens | List estimate |

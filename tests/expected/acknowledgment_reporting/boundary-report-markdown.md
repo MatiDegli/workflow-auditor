@@ -2,6 +2,9 @@
 
 Status: ready_with_missing_metrics. Registered sources only; estimates are not billing.
 
+- 1 agent or aggregate has no activity evidence, so agent-hours are blank.
+- 1 aggregate crosses a date boundary and is withheld.
+
 UTC window: [2026-10-20T10:00:00+00:00, 2026-10-20T11:00:00+00:00). Unbounded endpoints are null.
 
 Activity method: observed_own_intervals_v1. Parallel agents add to agent-hours.

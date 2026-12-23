@@ -2,6 +2,8 @@
 
 Status: partial. Registered sources only; estimates are not billing.
 
+- 1 record in 1 file could not be read, so some use may be missing, dated later or counted under another model. Nothing to fix; acknowledge it to release the totals (README, "Acknowledging a source issue").
+
 UTC window: [2026-10-20T10:00:00+00:00, 2026-10-20T11:00:00+00:00). Unbounded endpoints are null.
 
 Activity method: observed_own_intervals_v1. Parallel agents add to agent-hours.

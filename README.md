@@ -355,7 +355,9 @@ holds several, one whose only line was lost is not widened over what it shares.
 of the selection: before `--since`, or at or after `--until`. Each series period is judged by its own
 dates; `runs`, `context`, `categories` and `compare` follow the same rule. Only dates excuse an
 issue: a repository, model or agent filter never does. With `--descendants` every issue counts,
-because a lost record of any date can remove the link that makes an agent a descendant.
+because a lost record of any date can remove the link that makes an agent a descendant. Issues
+stored by an earlier version get their `when` at the next ingest of their file; those of a file that
+is no longer there stay without it.
 `coverage.source_issues[]` still lists every issue; `coverage.source_issues_outside_selection`, and
 the same field in a series period, counts those outside and is present only above zero.
 
@@ -468,6 +470,23 @@ include transcript text. Statuses:
   parallelism included. A problem in a primary source can withhold rates for other selections of
   the same database; that is a deliberate, conservative choice. Source issues do not when their
   `when` lies outside the dates (see "Source issues of Claude and Codex files").
+
+Under a `partial` status, `report` and `series` (text and Markdown) say what withholds the totals:
+
+```text
+Status      partial: complete totals withheld, known subtotals shown
+            1 record in 1 file could not be read (Oct 20 2026 09:55 to Oct 20 2026 10:15 UTC), so
+            some use may be missing, dated later or counted under another model.
+            Nothing to fix; acknowledge it to release the totals (README, "Acknowledging a source
+            issue").
+```
+
+Each cause has its effect ("may be higher", "may be missing", "may be wrong either way") and what to
+do. At most three are shown, then "and N more"; `--format json` lists every issue. The dates run
+from the earliest to the latest the issues can affect, "up to" or "since" when a side is open (no
+date when both are), in UTC or in the zone of `series --tz`. Acknowledged issues and issues outside
+the dates are not causes. Under `ready_with_missing_metrics` the lines name what is missing. The
+Markdown of `runs`, `context` and `categories` points to `report` with the same options.
 
 Queries read one SQLite snapshot, each file's update is transactional, and an interrupted import
 keeps the report `partial`. One importer runs at a time; this is not a concurrent multi-host

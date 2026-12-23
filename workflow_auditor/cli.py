@@ -15,6 +15,7 @@ from .acknowledgments import parse_acknowledgments
 from .labels import read_labels
 from .model import timestamp
 from .present import acknowledged_count, text_compare, text_report, text_series, unknown_usage, zstd_note
+from .status_words import explain, report_pointer, series_status
 from .query import UNPRICED_REASONS, Selection, category_breakdown, compare_periods, context_sizes, report, run_ranking, series
 from .store import Store
 
@@ -44,7 +45,7 @@ def acknowledgment_text(value) -> str:
     return text.replace("\r", "&#13;").replace("\n", "&#10;")
 
 
-def markdown(result: dict) -> str:
+def markdown(result: dict, options: tuple[str, ...] = ("--db",), explained: bool = True) -> str:
     def display(value):
         return "unknown" if value is None else f"{Decimal(str(value)):.6f}"
 
@@ -61,6 +62,12 @@ def markdown(result: dict) -> str:
         lo, hi = ("per_agent_hour_min", "per_agent_hour_max") if hourly else ("known_min", "known_max")
         zero = "no events" if not row["events"] else "0 (zero usage)" if row["zero_usage_events"] and not row["unpriced_events"] else "unpriced"
         return "; ".join(f"{q['unit']} {display(q[lo])}–{display(q[hi])}" for q in row['list_estimates']) or zero
+
+    def status_bullets():
+        # Model names come from the logs, so they are escaped; the other words are ours.
+        return [f"- {sentence} {action}".rstrip() for sentence, action in explain(result, acknowledgment_text)]
+
+    pointer = report_pointer(options) if result.get("status") == "partial" else ""
 
     boundary_note = "- Crossing aggregates are withheld from tokens and prices, never prorated; agent-hours stay blank unless they carry their own activity evidence."
     acknowledgment = result.get("coverage", {}).get("acknowledgments")
@@ -122,6 +129,8 @@ def markdown(result: dict) -> str:
     if result.get("schema") == "workflow_auditor.runs.v1":
         lines = ["# Runs ranked by list estimate", "", f"Status: {result['status']}. Registered sources only; estimates are not billing.", "",
                  f"UTC window: [{result['selection']['since_utc']}, {result['selection']['until_exclusive_utc']}). Unbounded endpoints are null.", ""]
+        if pointer:
+            lines[3:3] = ["", pointer]
         for ranking in result["rankings"]:
             tenth, pct = ranking["costliest_tenth"], ranking["percentiles"]
             lines += [f"## {cell(ranking['unit'])}", "",
@@ -153,6 +162,8 @@ def markdown(result: dict) -> str:
                  f"{count(left['unknown_input_events'], 'event')} of unknown input size, "
                  f"{count(left['aggregate_detail_overlap_events'], 'event')} of runs listed in aggregate_detail_overlaps; "
                  f"unpriced events: {result['unpriced_events']}.", ""]
+        if pointer:
+            lines[2:2] = [f"Status: partial. {pointer}", ""]
         for t in result["totals"]:
             lines.append(f"- {cell(t['unit'])}: total {amount(t['total']['known_min'], t['total']['known_max'])}; "
                          f"above the threshold: {amount(t['above']['known_min'], t['above']['known_max'])}; share "
@@ -191,6 +202,8 @@ def markdown(result: dict) -> str:
         if ranged:
             lines += ["", "Two readings, not a range: the first amount is the split in the cheapest reading of each event and the "
                       "second in the dearest; a share is taken within its own reading, so it is not a bound."]
+        if pointer:
+            lines += ["", pointer]
         for t in result["totals"]:
             c = t["categories"]
             lines += ["", f"## {cell(t['unit'])}", ""]
@@ -219,7 +232,8 @@ def markdown(result: dict) -> str:
                                  + f" | {reading(q['known_min'], q['known_max'])} |")
         return "\n".join(lines) + "\n"
     if result.get("schema") == "workflow_auditor.compare.v1":
-        return "# Period comparison\n\n## Before\n\n" + markdown(result["before"]) + "\n## After\n\n" + markdown(result["after"]) + "\n" + result["interpretation"] + "\n"
+        before, after = (markdown(result[side], explained=False) for side in ("before", "after"))
+        return "# Period comparison\n\n## Before\n\n" + before + "\n## After\n\n" + after + "\n" + result["interpretation"] + "\n"
     if result.get("schema") == "workflow_auditor.series.v1":
         grouped = bool(result["periods"]) and "groups" in result["periods"][0]
         head = (["Group"] if grouped else []) + ["Local start", "Status", "Events", "Agent-hours",
@@ -242,6 +256,12 @@ def markdown(result: dict) -> str:
                     display(summary["activity"]["agent_hours"]), str(summary["tokens"]["input_total"]),
                     str(summary["tokens"]["output_total"]), costs(summary)]
                 lines.append("| " + " | ".join(cells) + " |")
+        worst = series_status(result["periods"])
+        outside = result["coverage"].get("source_issues_outside_selection", 0)
+        if outside:
+            lines[4:4] = [f"Source issues outside the dates: {outside}.", ""]
+        if worst:
+            lines[4:4] = [f"Status: {worst[0]}, in {worst[1]}.", "", *status_bullets(), ""]
         lines += ["", "`*` marks a period clipped to the range.",
                   "For field-level coverage and provenance, use the JSON series report."]
         if acknowledged:
@@ -268,6 +288,9 @@ def markdown(result: dict) -> str:
              "| --- | ---: | ---: | ---: | ---: | --- | --- |"]
     if acknowledged:
         lines[2] += " " + (accepted if result["status"] == "partial" else qualification)
+    bullets = status_bullets() if explained else []
+    if bullets:
+        lines[3:3] = ["", *bullets]
     for row in result["groups"]:
         label = ", ".join(f"{k}={v}" for k, v in row["group"].items()).replace("|", "\\|")
         lines.append(f"| {label} | {row['events']} | {display(row['activity']['agent_hours'])} | {row['tokens']['input_total']} | {row['tokens']['output_total']} | {costs(row)} | {costs(row, True)} |")
@@ -294,6 +317,15 @@ def markdown(result: dict) -> str:
     lines += ["", "For field-level coverage and provenance, use the JSON report."]
     lines += disclosure()
     return "\n".join(lines) + "\n"
+
+
+def given_options(args: argparse.Namespace) -> tuple[str, ...]:
+    """The options of this run that report takes too, by name only: their values can be paths or identifiers."""
+    given = [name for name in ("since", "until", "repo", "provider", "role", "agent", "model", "descendants", "prices")
+             if getattr(args, name, None)]
+    given += [name for name, default in (("activity", "buckets"), ("bucket_seconds", 600))
+              if getattr(args, name, default) != default]
+    return ("--db", *("--" + name.replace("_", "-") for name in given))
 
 
 PRICE_BOOK_NAME = re.compile(r"prices-[0-9]{8}\.json")
@@ -458,7 +490,7 @@ def main(argv: list[str] | None = None) -> int:
             render = {"report": text_report, "series": text_series, "compare": text_compare}[args.command]
             text = render(result, shutil.get_terminal_size(fallback=(100, 24)).columns, color, unicode)
         else:
-            text = markdown(result) if fmt == "markdown" else json.dumps(result, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
+            text = markdown(result, given_options(args)) if fmt == "markdown" else json.dumps(result, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
         if output:
             output.write_text(text, encoding="utf-8")
         else:

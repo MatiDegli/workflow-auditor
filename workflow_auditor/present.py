@@ -7,6 +7,7 @@ import textwrap
 import unicodedata
 
 from .model import issue_touches
+from .status_words import explain, series_status
 
 CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u200e\u200f\u061c\u2028\u2029\u202a-\u202e\u2066-\u2069]")
 UNITS = {"USD_list": "USD", "OpenAI_credits_list_estimate": "credits"}
@@ -201,6 +202,12 @@ def zstd_note(cov):
             "ingest with Python 3.14, or exclude *.zst") if files else ""
 
 
+def explanation_blocks(result, block):
+    for sentence, action in explain(result):
+        block("", sentence)
+        block("", action)
+
+
 def report_footer(result, block):
     s, cov = result["summary"], result["coverage"]
     act = s["activity"]
@@ -318,6 +325,7 @@ def text_report(result, width=100, color=False, unicode=True):
     filters += ["including descendants"] if sel.get("include_descendants") else []
     block("Filters", "; ".join(filters))
     block("Status", status_text(result["status"]), "1;31" if partial else "33" if result["status"] != "ready" else "1;32")
+    explanation_blocks(result, block)
     acknowledged = acknowledged_count(cov)
     if acknowledged:
         block("", f"Source issues acknowledged: {acknowledged}; {unknown_usage(cov, sel)}." + ("" if partial else " Released totals use unchanged recorded amounts."), "33")
@@ -373,6 +381,10 @@ def text_series(result, width=100, color=False, unicode=True):
     block = blocks(out, width, color, unicode)
     block("Range", f"{when(result['since_utc'])} → {when(result['until_exclusive_utc'])}")
     block("Zone", result["tz"])
+    worst = series_status(periods)
+    if worst:
+        block("Status", f"{status_text(worst[0])}, in {worst[1]}", "1;31" if worst[0] == "partial" else "33")
+        explanation_blocks(result, block)
     out += [""] + table(head, rows, [k in ("number", "money") for k in kinds], width, color=color, kinds=kinds, unicode=unicode) + [""]
     notes = [(any(p["status"] == "partial" for p in periods), "Partial periods show known subtotals."),
              (any(p["clipped"] for p in periods), "* Clipped to the range."),
