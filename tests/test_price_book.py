@@ -22,7 +22,7 @@ from workflow_auditor.query import value
 REPO = Path(__file__).resolve().parent.parent
 BOOK = price_book_in_force()
 PRICES = REPO / 'workflow_auditor' / 'prices'
-PREVIOUS = PRICES / 'prices-20261022.json'
+PREVIOUS = PRICES / 'prices-20261220.json'
 RATES = ('input', 'output', 'write_5m', 'write_1h', 'read')
 UNITS = {'claude-': 'USD_list', 'gpt-': 'OpenAI_credits_list_estimate'}
 SOURCES = {'claude-': ('https://platform.claude.com/',),
@@ -38,6 +38,11 @@ LEDGER_ROWS = {
         {'min_context': 100001, 'input': 0.5, 'output': 2.5, 'write_5m': 0.625, 'write_1h': 1, 'read': 0.05}],
     'claude-haiku-4-5-20251001': [{'input': 1, 'output': 5, 'write_5m': 1.25, 'write_1h': 2, 'read': 0.1}],
     'claude-fable-5-2': [{'input': 8, 'output': 40, 'write_5m': 10, 'write_1h': 16, 'read': 0.2}],
+}
+# Models the price page listed on 2026-12-23 and that ledger did not list yet. Empty this once it does.
+AHEAD_OF_LEDGER = {
+    'claude-opus-5-6': [{'input': 4, 'output': 20, 'write_5m': 5, 'write_1h': 8, 'read': 0.2}],
+    'claude-sonnet-5-6': [{'input': 2, 'output': 10, 'write_5m': 2.5, 'write_1h': 4, 'read': 0.1}],
 }
 # Codex credits per 1M tokens at Standard speed, as its rate card read on 2026-12-20: input, cached input,
 # output. The card charges nothing extra for cache writes, so both write rates equal the input rate.
@@ -110,9 +115,10 @@ class PriceBookTests(unittest.TestCase):
                 self.assertEqual(self.models[name]['unit'], entry['unit'])
                 self.assertEqual(self.models[name]['tiers'], entry['tiers'])
 
-    def test_claude_rows_equal_the_ledger_rows(self):
+    def test_claude_rows_equal_the_ledger_rows_and_the_newer_ones(self):
         claude = {name: entry['tiers'] for name, entry in self.models.items() if name.startswith('claude-')}
-        self.assertEqual(claude, LEDGER_ROWS)
+        self.assertEqual(claude, {**LEDGER_ROWS, **AHEAD_OF_LEDGER})
+        self.assertFalse(set(LEDGER_ROWS) & set(AHEAD_OF_LEDGER))
 
     def test_codex_rows_equal_the_rate_card_rows(self):
         codex = {name: entry['tiers'] for name, entry in self.models.items() if name.startswith('gpt-')}
@@ -122,12 +128,21 @@ class PriceBookTests(unittest.TestCase):
 
     @unittest.skipUnless(os.environ.get('CLAUDE_LEDGER_PRICES'), 'CLAUDE_LEDGER_PRICES names no external price file')
     def test_claude_rows_equal_the_ledger_price_file(self):
-        """Optional local check against the external file: both list the same Claude models and tiers."""
+        """Optional local check against the external file: the same Claude models and tiers, except
+        those AHEAD_OF_LEDGER names, which must match once it lists them."""
         ledger = load(Path(os.environ['CLAUDE_LEDGER_PRICES']))['models']
         claude = {name: entry['tiers'] for name, entry in self.models.items() if name.startswith('claude-')}
-        self.assertEqual(claude, ledger)
+        self.assertEqual(claude, {**AHEAD_OF_LEDGER, **ledger})
 
     def test_models_new_in_this_book_are_priced_by_it(self):
+        tokens = Tokens(4000000, 1000000, 2000000, 1000000, write_5m=1000000, write_1h=1000000)
+        for model, amount in (('claude-opus-5-6', '37.2'), ('claude-sonnet-5-6', '18.6')):
+            with self.subTest(model=model):
+                new = event(model, 'claude_code', tokens)
+                self.assertIsNone(value(new, load(PREVIOUS)))
+                self.assertEqual(value(new, self.book), ('USD_list', Decimal(amount), Decimal(amount)))
+
+    def test_models_of_earlier_books_are_priced_by_it(self):
         fable = event('claude-fable-5-2', 'claude_code', Tokens(4000000, 1000000, 2000000, 1000000,
                                                                 write_5m=1000000, write_1h=1000000))
         sol = event('gpt-6.2-sol', 'codex', Tokens(2000000, 1000000, 0, 1000000))

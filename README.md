@@ -453,9 +453,8 @@ names the book in force, in one line:
 Each model in the book names its source and the date its rates were read. A database stores the
 rates it was ingested with, so a new book applies from the next ingest, or at once with `--prices`.
 Moving the pointer to a new book is one line; the tests that pin the rates of the book in force
-(`tests/test_price_book.py`) change with the rates. The earlier book,
-`prices-20261022.json`, stays for the shipped example, whose expected output names its date, and
-for revaluing under it.
+(`tests/test_price_book.py`) change with the rates. Earlier books stay for revaluing under them; the
+shipped example uses `prices-20261022.json`, whose date its expected output names.
 `--prices other-book.json` revalues the same selection under another book. The configuration's
 `price_book` and `--prices` both take `in-force`, the bare name of a shipped book
 (`prices-20261022.json`, unless a file of that name is where the path would lead) or a path. Each
