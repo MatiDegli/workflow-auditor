@@ -86,9 +86,19 @@ def receipt_matches(snapshot: dict, source: dict, config: dict) -> tuple[bool, s
         return False, 'invalid_receipt'
 
 
-def lexical(value: str) -> str:
+def logical_path(path: str) -> str:
+    # A rollout and its compressed form are one source, named without `.zst`.
+    return path.removesuffix('.zst') if path.endswith('.jsonl.zst') else path
+
+
+def excluded(path: str, source: dict) -> bool:
+    return any(fnmatch(path, p) or fnmatch(Path(path).name, p) for p in source.get('exclude', []))
+
+
+def lexical(value: str, kind: str = '') -> str:
     from .adapters import local_path, path_key
-    return path_key(os.path.normpath(str(local_path(value).absolute()))) or '/'
+    key = path_key(os.path.normpath(str(local_path(value).absolute()))) or '/'
+    return logical_path(key) if kind == 'codex' else key
 
 
 def snapshot_problem(snapshot: dict, source: dict, config: dict, count: int) -> str | None:
@@ -121,10 +131,10 @@ def root_states(source: dict) -> list[dict]:
     roots = []
     for value in source.get('roots', []):
         root = local_path(value)
-        item = dict(identity=lexical(value), resolved=lexical(value), type='missing', health='missing')
+        item = dict(identity=lexical(value, source['kind']), resolved=lexical(value, source['kind']), type='missing', health='missing')
         try:
             mode = root.stat().st_mode
-            item.update(resolved=lexical(str(root.resolve())),
+            item.update(resolved=lexical(str(root.resolve()), source['kind']),
                         type='file' if stat.S_ISREG(mode) else 'directory' if stat.S_ISDIR(mode) else 'other', health='healthy')
         except FileNotFoundError:
             pass
@@ -167,15 +177,18 @@ def membership(path: str, source: dict, roots: list[dict], previous: list[dict] 
         if relative is None:
             continue
         inside = True
-        if discovered or root['type'] in ('file', 'unknown', 'missing') and relative == '' or root['type'] != 'file' and glob_file(relative, pattern):
+        # A Codex pattern may name only the compressed form of a logical path.
+        if discovered or root['type'] in ('file', 'unknown', 'missing') and relative == '' or root['type'] != 'file' and (
+                glob_file(relative, pattern)
+                or source['kind'] == 'codex' and relative.endswith('.jsonl') and glob_file(relative + '.zst', pattern)):
             candidates.append({**root, 'relative': relative})
-    if any(fnmatch(path, p) or fnmatch(Path(path).name, p) for p in source.get('exclude', [])):
+    if excluded(path, source):
         return [], 'excluded_by_exclusion'
     return candidates, 'excluded_by_pattern' if inside else 'excluded_by_roots'
 
 
 def membership_settings(source: dict) -> dict:
-    return dict(roots=sorted({lexical(r) for r in source.get('roots', [])}),
+    return dict(roots=sorted({lexical(r, source['kind']) for r in source.get('roots', [])}),
                 pattern=source.get('pattern') or ('**/report.json' if source['kind'] == 'glm_report' else '**/*.jsonl'),
                 exclude=sorted(source.get('exclude', [])))
 

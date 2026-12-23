@@ -14,7 +14,7 @@ from .adapters import ingest, local_path, validate_config
 from .acknowledgments import parse_acknowledgments
 from .labels import read_labels
 from .model import timestamp
-from .present import text_compare, text_report, text_series, unknown_usage
+from .present import text_compare, text_report, text_series, unknown_usage, zstd_note
 from .query import UNPRICED_REASONS, Selection, category_breakdown, compare_periods, context_sizes, report, run_ranking, series
 from .store import Store
 
@@ -85,6 +85,8 @@ def markdown(result: dict) -> str:
 
     def history(coverage):
         lines = []
+        if zstd_note(coverage):
+            lines.append(f"- {zstd_note(coverage)}.")
         rotation = coverage.get("rotated_sources", {})
         if rotation.get("files"):
             lines.append(f"- Retained rotation: {rotation['files']} files ({rotation['primary_files']} primary); {rotation['observations']} stored observations before deduplication.")

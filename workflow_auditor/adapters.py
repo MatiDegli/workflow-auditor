@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from itertools import chain
 from pathlib import Path
 from typing import Iterator
 import hashlib
@@ -9,7 +10,7 @@ import re
 
 from .model import Event, Tokens, identifier, money, number, optional_number, timestamp
 from .store import Store
-from .retention import capture, captured_file, parent_directory_present, input_shape, result_shape, root_states, membership, membership_settings, suppress_empty
+from .retention import capture, captured_file, parent_directory_present, input_shape, result_shape, root_states, membership, membership_settings, suppress_empty, excluded, logical_path
 
 # Other agent types map to roles only through config "type_roles".
 ROLES = {"reviewer": "reviewer", "implementer": "implementer", "scout": "scout"}
@@ -18,6 +19,20 @@ ROLES = {"reviewer": "reviewer", "implementer": "implementer", "scout": "scout"}
 SHAPE_ERRORS = (ValueError, TypeError, KeyError, AttributeError, IndexError)
 CODEX_COUNTS = ("input_tokens", "cached_input_tokens", "cache_write_input_tokens",
                 "output_tokens", "reasoning_output_tokens")
+
+
+def zstd_module():
+    """`compression.zstd` (Python 3.14, where it was built) or None; all use of zstd goes through here."""
+    try:
+        import compression.zstd as zstd
+    except ImportError:
+        return None
+    return zstd
+
+
+def decompression_errors() -> tuple[type[Exception], ...]:
+    zstd = zstd_module()
+    return (EOFError, zstd.ZstdError) if zstd else (EOFError,)
 
 
 def path_key(value: str) -> str:
@@ -203,8 +218,10 @@ class Parsed:
     codex_copy: dict = field(default_factory=dict)  # A fork's parent and the lines its issues name.
 
 
-def read_jsonl(path: Path, issues: list[dict], digest: object) -> Iterator[tuple[int, dict]]:
-    with path.open("rb") as stream:
+def read_jsonl(path: Path, issues: list[dict], digest: object, codex: bool = False) -> Iterator[tuple[int, dict]]:
+    # Digest and line numbers are those of the uncompressed content.
+    zstd = zstd_module() if codex and path.name.endswith(".jsonl.zst") else None
+    with zstd.open(path, "rb") if zstd else path.open("rb") as stream:
         for line, raw in enumerate(stream, 1):
             digest.update(raw)
             try:
@@ -257,7 +274,7 @@ def parse(path: Path, source: dict, config: dict) -> Parsed:
                             claude_tokens(row["usage"]), "aggregate", start=start, end=end,
                             cli_usd=money(row.get("total_cost_usd")), unit="attempt_total"))
         return finish(events, issues, digest.hexdigest(), 1)
-    for line, row in read_jsonl(path, issues, digest):
+    for line, row in read_jsonl(path, issues, digest, kind == "codex"):
         last_line = line
         try:
             if kind == "normalized":
@@ -401,7 +418,9 @@ def parse(path: Path, source: dict, config: dict) -> Parsed:
 
 
 def discover(source: dict) -> tuple[list[Path], list[dict], dict]:
+    """Logical paths: a Codex `.jsonl.zst` is listed without `.zst`, readable here or not."""
     found, provenance = set(), {}
+    codex = source["kind"] == "codex"
     roots = root_states(source)
     pattern = source.get("pattern") or ("**/report.json" if source["kind"] == "glm_report" else "**/*.jsonl")
     for value, root in zip(source.get("roots", []), roots):
@@ -412,14 +431,23 @@ def discover(source: dict) -> tuple[list[Path], list[dict], dict]:
             if root["type"] == "directory":
                 list(base.iterdir())  # glob may swallow enumeration errors; check the root directly.
             paths = [base] if root["type"] == "file" else base.glob(pattern)
+            # A trailing `**` or slash cannot take a suffix.
+            if codex and root["type"] != "file" and not pattern.endswith("/") and Path(pattern).name != "**":
+                paths = chain(paths, (p for p in base.glob(pattern + ".zst") if p.name.endswith(".jsonl.zst")))
             for path in paths:
                 if path.is_file():
-                    resolved = path.resolve()
-                    matched, _ = membership(str(resolved), source, [root],
-                                            [{**root, "relative": path.relative_to(base).as_posix() if path != base else ""}], discovered=True)
+                    resolved = str(path.resolve())
+                    # A pattern may name the compressed form alone. A link to an unnamed blob is not one.
+                    if codex and (excluded(resolved, source) or path.name.endswith(".jsonl.zst") and not resolved.endswith(".jsonl.zst")):
+                        continue
+                    relative = path.relative_to(base).as_posix() if path != base else ""
+                    if codex:
+                        resolved, relative = logical_path(resolved), logical_path(relative)
+                    matched, _ = membership(resolved, source, [root], [{**root, "relative": relative}], discovered=True)
                     if matched:
-                        found.add(resolved)
-                        provenance.setdefault(str(resolved), []).extend(matched)
+                        found.add(Path(resolved))
+                        records = provenance.setdefault(resolved, [])
+                        records.extend([r for r in matched if r not in records])
         except (OSError, ValueError):
             root.update(health="error", type="unknown")
             for matches in provenance.values():
@@ -427,6 +455,20 @@ def discover(source: dict) -> tuple[list[Path], list[dict], dict]:
                     if record["identity"] == root["identity"]:
                         record.update(health="error", type="unknown")
     return sorted(found), roots, provenance
+
+
+def readable_forms(path: Path, source: dict) -> list[Path]:
+    """The files to try for a logical path, in order; none when only zstd could read it and it is missing."""
+    packed = Path(f"{path}.zst")
+    if source["kind"] != "codex" or path.suffix != ".jsonl" or excluded(str(packed), source) or not packed.is_file():
+        return [path]
+    plain = path.is_file()
+    if zstd_module() is None:
+        return [path] if plain else []
+    if not plain:
+        return [packed]
+    # The newer form wins, the plain one on a tie, and is also what a failed `.zst` falls back to.
+    return [packed, path] if packed.stat().st_mtime_ns > path.stat().st_mtime_ns else [path]
 
 
 def validate_config(config: dict) -> None:
@@ -455,7 +497,7 @@ def validate_config(config: dict) -> None:
 def ingest(store: Store, config: dict) -> dict:
     validate_config(config)
     store.put_config(config, {"state": "running", "registered_sources": len(config["sources"])})
-    imported, failed = 0, 0
+    imported, failed, unread_files = 0, 0, 0
     for source in config["sources"]:
         primary = source.get("accounting_role", "corroborating" if source["kind"] == "router" else "primary") == "primary"
         store.replay_receipts(source, config)
@@ -469,6 +511,7 @@ def ingest(store: Store, config: dict) -> dict:
         known = {s["id"]: s for s in store.sources(include_retired=True)}
         seen: set[str] = set()
         failed_imports: set[str] = set()
+        unread = 0  # Never captured, compressed only, without zstd.
         for path in missing:
             path = str(path)
             missing_id = identifier(source["name"], path)
@@ -488,11 +531,24 @@ def ingest(store: Store, config: dict) -> dict:
             source_id = identifier(source["name"], str(path))
             seen.add(source_id)
             try:
-                before = path.stat()
-                parsed = parse(path, source, config)
-                after = path.stat()
-                if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
-                    raise ValueError("source_changed_during_import")
+                forms = readable_forms(path, source)
+                if not forms:  # Judged below as any absent file: a captured one rotates.
+                    seen.discard(source_id)
+                    unread += known.get(source_id, {}).get("sha256") is None
+                    continue
+                for physical in forms:
+                    try:
+                        before = physical.stat()
+                        parsed = parse(physical, source, config)
+                        after = physical.stat()
+                        if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
+                            raise ValueError("source_changed_during_import")
+                        if physical != forms[0]:  # The newer form failed: figures may have gone down.
+                            parsed.issues.append({"code": "compressed_form_unreadable"})
+                        break
+                    except (OSError, *SHAPE_ERRORS, *decompression_errors()):
+                        if physical == forms[-1]:
+                            raise
                 store.replace_source(source_id, source["name"], str(path), parsed.digest, parsed.events,
                                      {"kind": source["kind"], "raw_lines": parsed.raw_lines, "issues": parsed.issues, "receipt": parsed.receipt,
                                       "matching_roots": provenance.get(str(path), []),
@@ -500,7 +556,7 @@ def ingest(store: Store, config: dict) -> dict:
                                       "membership_settings": membership_settings(source),
                                       "role_metadata": "sidecar agentType or explicit configuration", "bytes": before.st_size}, primary)
                 imported += 1
-            except (OSError, *SHAPE_ERRORS) as exc:
+            except (OSError, *SHAPE_ERRORS, *decompression_errors()) as exc:
                 store.failed_source(source_id, source["name"], str(path), "source_import_failed:" + type(exc).__name__, primary)
                 if source_id in known and known[source_id]["status"] == "retired" and known[source_id]["sha256"] is not None:
                     seen.discard(source_id)
@@ -512,8 +568,12 @@ def ingest(store: Store, config: dict) -> dict:
         elif not missing:
             store.failed_source(identifier(source["name"], "empty"), source["name"], "", "no_matching_files", primary)
             failed += 1
+        # After retire_empty, which retires every row without a path.
+        store.set_unread(identifier(source["name"], "zstd_unavailable"), source["name"], unread, primary)
+        unread_files += unread
     failed = sum(s["status"] == "unavailable" for s in store.sources())
     receipt = {"imported_files": imported, "unavailable_sources": failed, "registered_sources": len(config["sources"]),
-               "network_calls": 0, "raw_prompt_storage": False}
+               "network_calls": 0, "raw_prompt_storage": False,
+               **({"zstd_unavailable_files": unread_files} if unread_files else {})}
     store.set_import_state("complete", receipt)
     return receipt

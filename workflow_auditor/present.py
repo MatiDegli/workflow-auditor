@@ -185,6 +185,12 @@ def unknown_usage(cov):
     return "unknown usage may be missing" + (" or counted more than once" if twice else "")
 
 
+def zstd_note(cov):
+    files = sum(i.get("files", 0) for i in cov["source_issues"] if i.get("code") == "zstd_unavailable")
+    return (f"Compressed Codex rollouts not read (no zstd): {counted(files, 'files')}; "
+            "ingest with Python 3.14, or exclude *.zst") if files else ""
+
+
 def report_footer(result, block):
     s, cov = result["summary"], result["coverage"]
     act = s["activity"]
@@ -217,6 +223,8 @@ def issues_block(cov, block, extra=()):
 
 
 def history_footer(cov, block):
+    if zstd_note(cov):
+        block("Notes", zstd_note(cov), "33")
     rotation = cov.get("rotated_sources", {})
     ack = cov.get("acknowledgments")
     if rotation.get("files"):

@@ -196,20 +196,36 @@ class Store:
         with self.db:
             self.db.execute("UPDATE sources SET status='retired' WHERE registration=? AND path='' AND sha256 IS NULL", (registration,))
 
+    def set_unread(self, source_id: str, registration: str, files: int, primary: bool) -> None:
+        """Rewrite or retire the one row counting a registration's rollouts that need zstd to be read."""
+        with self.db:
+            if files:
+                detail = {"issues": [{"code": "zstd_unavailable", "files": files}], "primary": primary}
+                self.db.execute("INSERT OR REPLACE INTO sources VALUES (?,?,'',NULL,'unavailable',?)",
+                                (source_id, registration, json.dumps(detail)))
+            else:
+                self.db.execute("UPDATE sources SET status='retired' WHERE id=?", (source_id,))
+
     def finish_registration(self, source: dict, seen: set[str], primary: bool, roots: list[dict], failed_imports: set[str] = frozenset()) -> None:
         from .retention import lexical, membership, exclusion_proven, snapshot_problem, captured_file, parent_directory_present
         for row in self.sources(include_retired=True):
             if row["registration"] != source["name"] or row["id"] in seen:
                 continue
             sid, path, status = row["id"], row["path"], row["status"]
+            if source["kind"] == "codex" and path.endswith(".jsonl.zst"):
+                # An earlier version's import of raw compressed bytes; the logical path replaces it.
+                with self.db:
+                    self.db.execute("UPDATE sources SET status='retired' WHERE id=?", (sid,))
+                continue
             detail = {k: v for k, v in row.items() if k not in ("id", "registration", "path", "sha256", "status")}
             if row["sha256"] is None:
                 detail["primary"] = primary
                 if not path:
                     pass  # The final empty-registration decision owns this sentinel.
                 elif any(i.get("code", "").startswith("registered_root_") for i in detail.get("issues", [])):
-                    if (not any(r["identity"] == lexical(path) for r in roots)
-                            or any(r["identity"] == lexical(path) and r["health"] == "healthy" for r in roots)):
+                    key = lexical(path, source["kind"])
+                    if (not any(r["identity"] == key for r in roots)
+                            or any(r["identity"] == key and r["health"] == "healthy" for r in roots)):
                         status = "retired"
                 else:
                     status = "unavailable" if membership(path, source, roots)[0] or not exclusion_proven(path, source, roots, [], detail) else "retired"

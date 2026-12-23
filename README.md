@@ -324,7 +324,7 @@ is computed separately; `group_activity_totals_are_additive` says whether the ro
 | `kind` | Source | Unit and limits |
 | --- | --- | --- |
 | `claude` | Native JSONL under `.claude/projects`, with the `.meta.json` sidecar | One response. Progressive blocks and copies are merged. Roles from `agentType` or explicit maps. |
-| `codex` | Native rollout JSONL | Delta of cumulative counters; keeps the first identity and native parent links. Unresolved counter resets are reported. Copied counters are not counted again. |
+| `codex` | Native rollout JSONL, plain or `.jsonl.zst` | Delta of cumulative counters; keeps the first identity and native parent links. Unresolved counter resets are reported. Copied counters are not counted again. |
 | `glm_report` | `report.json` of registered attempts | Total per session plus attempt start. Distinct resumes are not merged. No per-agent activity. |
 | `claude_stream` | `--output-format stream-json` with `result.modelUsage` | Final total per model, helper models included once. No time detail. |
 | `router` | JSONL of requests with ID and tokens | Corroborating by default, left out of totals; primary only for an exclusive source of known coverage. |
@@ -334,6 +334,35 @@ What counts as one event depends on the adapter and is listed in `event_units`; 
 prompt, a tool call or a human turn. Client and provider are kept apart: Codex running GLM is client
 `codex` and provider `z.ai`. The attribution basis (registration, native metadata, or inference from
 the model name) is published; it does not prove which account was billed.
+
+### Compressed Codex rollouts
+
+Codex compresses cold rollouts from `X.jsonl` to `X.jsonl.zst`. Both are forms of one source, named
+`X.jsonl` in receipts, issues and acknowledgments, with the digest and line numbers of the
+uncompressed content, so compressing a rollout changes no figure. Under a `codex` registration the
+pattern also matches the name with `.zst`. When both forms are there the newer one is read, the
+plain one on a tie, and the plain one also when the newer `.zst` fails; the source then carries
+`compressed_form_unreadable`, which makes the report `partial` because figures may have gone down.
+A damaged or truncated `.zst` alone is a failed import that keeps the previous snapshot. Codex
+writes no checksum in its `.zst` files, so some damage passes unnoticed. Without zstd, or with
+`*.zst` excluded, an older plain file beside a newer `.zst` is read, and figures may be lower. An
+`exclude` pattern matching `X.jsonl` drops both forms; one matching only the `.zst` name, such as
+`*.zst`, drops that form and retires nothing already captured. A compressed rollout is parsed again
+at every ingest, like a plain one.
+
+Reading `.zst` needs `compression.zstd`, in Python 3.14 when it was built with it. Without it:
+
+- A rollout captured earlier is rotated, as any deleted file; what it gained since the last ingest
+  is not seen.
+- A rollout never captured is counted per registration as `zstd_unavailable`, which makes the report
+  `partial` and cannot be acknowledged. Reports and the ingest receipt say how many. Ingest with
+  Python 3.14, or exclude `*.zst` to leave them out.
+
+The next ingest retires rows where an earlier version imported a `.jsonl.zst` as raw bytes.
+
+Upgrading changes figures: compressed rollouts, left out in silence by earlier versions, now raise
+Codex totals at the next ingest, or make the report `partial` without zstd. A root registered as one
+file, plain or `.zst`, that changes form is not supported.
 
 ### Copies of one Claude response
 
