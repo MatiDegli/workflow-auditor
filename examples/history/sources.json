@@ -1,6 +1,6 @@
 {
   "notes": "Synthetic example. Roots are relative to the repository root, so run audit.py from there.",
-  "price_book": "../../prices-20261022.json",
+  "price_book": "prices-20261022.json",
   "sources": [
     {
       "name": "example-claude",

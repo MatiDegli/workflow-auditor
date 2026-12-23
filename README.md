@@ -27,7 +27,7 @@ one ledger. You can then see what each workflow costs and how intensely it runs,
   - Reports offer terminal text, JSON or Markdown.
 - **Coverage you can check.** Missing folders, unreadable lines and conflicting copies change the
   report's status instead of silently shrinking the totals.
-- **Standard library only.** Python 3.11 or later, nothing to install.
+- **Standard library only.** Python 3.11 or later, no dependencies.
 
 A report on the synthetic example in `examples/history/`, abridged:
 
@@ -61,6 +61,22 @@ python3 demo_parallelism.py
 ```
 
 `demo_parallelism.py` reproduces the agent-hour example below with synthetic events.
+
+## Install
+
+Installing is optional: `python3 audit.py ...` runs from a checkout. To get a `workflow-auditor`
+command that takes the same arguments, use one of these:
+
+```bash
+uv tool install --python 3.14 .    # from a checkout
+uv tool install --python 3.14 git+https://github.com/MatiDegli/workflow-auditor
+```
+
+`pipx install`, or `pip install` in a virtual environment, takes the same checkout or Git URL. It is
+not on PyPI yet. Python 3.14 is recommended because it reads the compressed Codex rollouts; without
+it they are left out and the report is `partial`. Linux, WSL and macOS; macOS is not tested. Native
+Windows is not supported. After you delete or update a checkout, a `build/` folder left by an
+earlier installation can carry old files: delete it before installing again.
 
 ## Quick start with the synthetic example
 
@@ -430,16 +446,20 @@ A retired Codex file imported by the earlier adapter cannot be restored once its
 
 ## Prices, coverage and statuses
 
-The file `PRICE_BOOK` at the repository root names the book in force, in one line:
+The price books ship inside the package, in `workflow_auditor/prices/`. The file `PRICE_BOOK` there
+names the book in force, in one line:
 `prices-YYYYMMDD.json`. That book is a dated list-price book, never updated from the Internet, and
-`init-config` registers it. Each model in the book names its source and the date its rates were
-read. A database stores the rates it was ingested with, so a new book applies from the next ingest,
-or at once with `--prices`. Moving the pointer to a new book is one line; the tests that pin the
-rates of the book in force (`tests/test_price_book.py`) change with the rates. The earlier book,
+`init-config` writes `"price_book": "in-force"`, which means that book, looked up at each ingest.
+Each model in the book names its source and the date its rates were read. A database stores the
+rates it was ingested with, so a new book applies from the next ingest, or at once with `--prices`.
+Moving the pointer to a new book is one line; the tests that pin the rates of the book in force
+(`tests/test_price_book.py`) change with the rates. The earlier book,
 `prices-20261022.json`, stays for the shipped example, whose expected output names its date, and
 for revaluing under it.
-`--prices other-book.json` revalues the same selection under another book. Each model declares
-rates per million tokens and a unit; USD and credits are never added together. Models without a
+`--prices other-book.json` revalues the same selection under another book. The configuration's
+`price_book` and `--prices` both take `in-force`, the bare name of a shipped book
+(`prices-20261022.json`, unless a file of that name is where the path would lead) or a path. Each
+model declares rates per million tokens and a unit; USD and credits are never added together. Models without a
 rate stay unpriced and keep their tokens; GLM has no invented dollar rate. For Claude Code, fast
 mode doubles the rates and `inference_geo: "us"` multiplies them by 1.1. A response with known zero
 usage is priced at 0. CLI-reported cost, list equivalent, billed money and quota deduction are

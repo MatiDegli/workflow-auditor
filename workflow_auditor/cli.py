@@ -11,6 +11,7 @@ import shutil
 import sys
 
 from .adapters import ingest, local_path, validate_config
+from . import __url__, __version__
 from .acknowledgments import parse_acknowledgments
 from .labels import read_labels
 from .model import timestamp
@@ -329,16 +330,16 @@ def given_options(args: argparse.Namespace) -> tuple[str, ...]:
 
 
 PRICE_BOOK_NAME = re.compile(r"prices-[0-9]{8}\.json")
+PRICES = Path(__file__).resolve().parent / "prices"  # package data: an installed copy has them too
 
 
 def price_book_in_force(root: Path | None = None) -> Path:
-    """The price book `PRICE_BOOK` names, in the package's parent directory, beside the package
-    (`root` is a test seam).
+    """The price book `PRICE_BOOK` names, in the package's `prices` folder (`root` is a test seam).
 
     The pointer is input: at most 256 bytes of a regular file that is not a symlink, read without newline
     translation. Its single line, ended by LF or by the CRLF a Windows checkout may write, is matched in full
     against the name pattern before any book is opened."""
-    root = Path(__file__).resolve().parent.parent if root is None else root
+    root = PRICES if root is None else root
     pointer = root / "PRICE_BOOK"
     data = b""
     try:
@@ -358,6 +359,28 @@ def price_book_in_force(root: Path | None = None) -> Path:
     if book.is_symlink() or not book.is_file():
         raise ValueError(f"PRICE_BOOK in {root} names {name}, which is missing or is not a regular file")
     return book
+
+
+def resolve_price_book(value: str, path: Path) -> Path:
+    """The file meant by the configuration's `price_book` or by `--prices`: `value` as written, `path`
+    where that value leads as a path. `in-force`, then the bare name of a shipped book when no file is
+    there, then the path."""
+    if value == "in-force":
+        return price_book_in_force()
+    try:
+        path.lstat()  # a dead symlink is there too: the person named it
+        return path
+    except FileNotFoundError:
+        pass
+    except OSError:
+        return path  # left to fail when read, with its own reason
+    shipped = PRICES / path.name
+    if not (PRICE_BOOK_NAME.fullmatch(path.name) and shipped.is_file() and not shipped.is_symlink()):
+        return path
+    if value == path.name:
+        return shipped
+    raise ValueError(f'No price book at {value}: write "in-force" or "{path.name}", without a folder, '
+                     "to use the one shipped with this tool")
 
 
 def initial_config() -> tuple[dict, list[str], list[str]]:
@@ -386,13 +409,14 @@ def initial_config() -> tuple[dict, list[str], list[str]]:
              f"{'The default folders are registered anyway. ' if not registered else ''}"
              "Add explicit Windows roots and GLM report/router sources. Unclassified roles stay unknown.")
     config = {"sources": sources or defaults, "repo_aliases": {}, "agent_roles": {}, "type_roles": {},
-              "price_book": str(price_book_in_force()),
+              "price_book": "in-force",
               "notes": notes}
     return config, registered, not_found
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Offline multi-provider workflow accounting. No provider calls.")
+    parser.add_argument("--version", action="version", version=f"workflow-auditor {__version__} {__url__}")
     commands = parser.add_subparsers(dest="command", required=True)
     imp = commands.add_parser("ingest", help="Import registered local sources as accounting metadata")
     imp.add_argument("--config", type=Path, required=True)
@@ -412,7 +436,7 @@ def main(argv: list[str] | None = None) -> int:
                              help="Comma-separated: repo,provider,role,agent,model,client,run,label (label needs --labels)")
         sub.add_argument("--activity", choices=("buckets", "observed"), default="buckets")
         sub.add_argument("--bucket-seconds", type=int, default=600)
-        sub.add_argument("--prices", type=Path, help="Explicit revaluation using another dated price book")
+        sub.add_argument("--prices", help="Revalue with another dated price book: a file, in-force, or the name of a shipped book")
         sub.add_argument("--format", choices=("json", "markdown") if command in ("runs", "context", "categories") else ("json", "markdown", "text", "auto"),
                          default="json" if command in ("runs", "context", "categories") else "auto")
         sub.add_argument("--output", type=Path)
@@ -448,14 +472,14 @@ def main(argv: list[str] | None = None) -> int:
             book = config.get("price_book")
             if book:
                 path = Path(book).expanduser()
-                config["prices"] = load(path if path.is_absolute() else args.config.parent / path)
+                config["prices"] = load(resolve_price_book(book, path if path.is_absolute() else args.config.parent / path))
             validate_config(config)
             store = Store(args.db)
             result = ingest(store, config)
         else:
             store = Store(args.db, readonly=True)
             sel = selection(args)
-            prices = load(args.prices) if args.prices else None
+            prices = None if args.prices is None else load(resolve_price_book(args.prices, Path(args.prices)))
             acknowledgments = None
             if getattr(args, "acknowledgments", None) is not None:
                 try:

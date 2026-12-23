@@ -901,7 +901,7 @@ os._exit(0)"""],check=True)  # A writer killed mid-transaction leaves a hot jour
             self.assertEqual(run('audit.py','ingest','--config',examples/'sources.json','--db',db).returncode,0)
         else:
             config=json.loads((examples/'sources.json').read_text())
-            config['price_book']=str(repo/'prices-20261022.json')
+            config['price_book']='prices-20261022.json'
             for source in config['sources']:
                 source['roots']=[str(folder/Path(root).relative_to('examples/history')) for root in source['roots']]
             path=self.root/'sources.json';path.write_text(json.dumps(config))
@@ -1503,7 +1503,7 @@ class SeriesTests(unittest.TestCase):
         stripped=json.loads(glm.read_text());del stripped['finished_utc']
         glm.write_text(json.dumps(stripped))
         config=json.loads((self.repo/'examples'/'history'/'sources.json').read_text())
-        config['price_book']=str(self.repo/'prices-20261022.json')
+        config['price_book']='prices-20261022.json'
         for source in config['sources']:
             source['roots']=[str(history/Path(root).relative_to('examples/history')) for root in source['roots']]
         path=self.root/'sources.json';path.write_text(json.dumps(config))

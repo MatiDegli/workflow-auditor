@@ -7,7 +7,7 @@ import os
 import tempfile
 import unittest
 
-from workflow_auditor.cli import main, price_book_in_force
+from workflow_auditor.cli import main
 
 CLAUDE_ROOT, CODEX_ROOT = '~/.claude/projects', '~/.codex/sessions'
 
@@ -153,7 +153,7 @@ class InitConfigTests(unittest.TestCase):
         self.assertIn('Found: ~/.claude/projects.', config['notes'])
         self.assertIn('Not found: ~/.codex/sessions.', config['notes'])
         self.assertEqual((config['repo_aliases'], config['agent_roles'], config['type_roles']), ({}, {}, {}))
-        self.assertEqual(config['price_book'], str(price_book_in_force()))
+        self.assertEqual(config['price_book'], 'in-force')
 
     def test_relative_environment_variable_is_written_absolute(self):
         """Fault: a relative root is written that breaks from another directory."""

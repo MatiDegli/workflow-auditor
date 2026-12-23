@@ -1,22 +1,28 @@
 """The dated price book that init-config registers: what it keeps, what it cites and what it must equal."""
 from decimal import Decimal
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+import io
 import json
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
-from workflow_auditor.cli import initial_config, price_book_in_force
+from workflow_auditor import cli
+from workflow_auditor.cli import initial_config, main, price_book_in_force, resolve_price_book
 from workflow_auditor.model import Event, Tokens, timestamp
 from workflow_auditor.query import value
 
 REPO = Path(__file__).resolve().parent.parent
 BOOK = price_book_in_force()
-PREVIOUS = REPO / 'prices-20261022.json'
+PRICES = REPO / 'workflow_auditor' / 'prices'
+PREVIOUS = PRICES / 'prices-20261022.json'
 RATES = ('input', 'output', 'write_5m', 'write_1h', 'read')
 UNITS = {'claude-': 'USD_list', 'gpt-': 'OpenAI_credits_list_estimate'}
 SOURCES = {'claude-': ('https://platform.claude.com/',),
@@ -46,6 +52,7 @@ CODEX_ROWS = {
     'gpt-5.6-sol': (125, 12.5, 750),
 }
 START = timestamp('2026-12-20T10:00:00Z')
+CONFIG = {'sources': [{'name': 'a', 'kind': 'claude', 'roots': ['no-such-folder']}]}
 
 
 def load(path):
@@ -68,7 +75,7 @@ class PriceBookTests(unittest.TestCase):
 
     def test_init_config_registers_this_book(self):
         config, _, _ = initial_config()
-        self.assertEqual(Path(config['price_book']), BOOK)
+        self.assertEqual(config['price_book'], 'in-force')
         self.assertEqual(self.book['as_of'], '-'.join((BOOK.name[7:11], BOOK.name[11:13], BOOK.name[13:15])))
         self.assertTrue(self.book['source'].startswith('https://'))
 
@@ -143,17 +150,17 @@ class PointerTests(unittest.TestCase):
         (self.root / 'PRICE_BOOK').write_text(text)
 
     def test_pointer_is_one_line_naming_an_existing_book_dated_as_its_name(self):
-        text = (REPO / 'PRICE_BOOK').read_bytes().decode()
+        text = (PRICES / 'PRICE_BOOK').read_bytes().decode()
         self.assertRegex(text, r'\Aprices-[0-9]{8}\.json\r?\n\Z')  # CRLF: a Windows checkout with autocrlf
-        self.assertEqual(price_book_in_force(), REPO / text.strip())
+        self.assertEqual(price_book_in_force(), PRICES / text.strip())
         self.assertTrue(BOOK.is_file())
         digits = BOOK.name[7:15]
         self.assertEqual(load(BOOK)['as_of'], f'{digits[:4]}-{digits[4:6]}-{digits[6:]}')
 
-    def test_no_book_in_the_root_is_dated_later_than_the_pointer(self):
-        later = [p.name for p in REPO.glob('prices-*.json') if re.fullmatch(r'prices-[0-9]{8}\.json', p.name)
-                 and p.name > BOOK.name]
-        self.assertEqual(later, [])
+    def test_no_shipped_book_is_dated_later_than_the_pointer(self):
+        names = [p.name for p in PRICES.glob('prices-*.json') if re.fullmatch(r'prices-[0-9]{8}\.json', p.name)]
+        self.assertIn(BOOK.name, names)  # fails if the glob looks where there is no book
+        self.assertEqual([n for n in names if n > BOOK.name], [])
 
     def test_reader_returns_the_named_book(self):
         self.pointer('prices-20260101.json\n')
@@ -212,19 +219,159 @@ class PointerTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'is missing, is not a regular file'):
             price_book_in_force(other)
 
-    def test_init_config_registers_the_book_the_pointer_names(self):
-        """Fault: the book's name is still written in code."""
+    def test_in_force_is_resolved_from_the_pointer_at_each_ingest(self):
+        """Fault: the book's name is still written in code, or `in-force` is fixed when the configuration is written."""
         copy = self.root / 'copy'
         shutil.copytree(REPO / 'workflow_auditor', copy / 'workflow_auditor', ignore=shutil.ignore_patterns('__pycache__'))
-        shutil.copy(REPO / 'audit.py', copy / 'audit.py')
-        (copy / 'prices-20990101.json').write_text('{}')
-        (copy / 'PRICE_BOOK').write_text('prices-20990101.json\n')
-        out = copy / 'sources.json'
-        env = {**os.environ, 'HOME': str(self.root), 'USERPROFILE': str(self.root), 'CLAUDE_CONFIG_DIR': '', 'CODEX_HOME': ''}
-        done = subprocess.run([sys.executable, str(copy / 'audit.py'), 'init-config', '--output', str(out)],
-                              cwd=copy, env=env, capture_output=True, text=True)
-        self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual(Path(json.loads(out.read_text())['price_book']).name, 'prices-20990101.json')
+        prices = copy / 'workflow_auditor' / 'prices'
+        (copy / 'config.json').write_text(json.dumps({**CONFIG, 'price_book': 'in-force'}))
+        for date in ('20990101', '20990202'):
+            (prices / f'prices-{date}.json').write_text(json.dumps({'as_of': date, 'source': 'test', 'models': {}}))
+            (prices / 'PRICE_BOOK').write_text(f'prices-{date}.json\n')
+            done = subprocess.run([sys.executable, '-c', 'from workflow_auditor.cli import main, price_book_in_force; '
+                                   'print(price_book_in_force().name); raise SystemExit(main('
+                                   '["ingest", "--config", "config.json", "--db", "db.sqlite"]))'],
+                                  cwd=copy, capture_output=True, text=True)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertEqual(done.stdout.splitlines()[0], f'prices-{date}.json')
+            with sqlite3.connect(copy / 'db.sqlite') as db:
+                stored = '\n'.join(db.iterdump())
+            self.assertIn(date, stored)
+
+
+class ResolverTests(unittest.TestCase):
+    """Fault: a shipped name shadows a user's file, or a dead path fails without saying what to write."""
+    OLD = 'prices-20261022.json'
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+
+    def resolve(self, value):
+        return resolve_price_book(value, self.root / value)
+
+    def test_in_force_the_bare_name_and_a_path(self):
+        self.assertEqual(self.resolve('in-force'), BOOK)
+        self.assertEqual(self.resolve(self.OLD), PRICES / self.OLD)
+        (self.root / self.OLD).write_text('{}')
+        self.assertEqual(self.resolve(self.OLD), self.root / self.OLD)  # the user's file wins
+        for value in ('mine.json', 'prices-20990101.json', 'sub/mine.json'):
+            self.assertEqual(self.resolve(value), self.root / value)  # left to fail as any missing file
+
+    def test_a_missing_path_named_like_a_shipped_book_says_what_to_write(self):
+        for value in (f'gone/{self.OLD}', f'./gone/{self.OLD}', str(self.root / 'gone' / self.OLD)):
+            with self.subTest(value), self.assertRaises(ValueError) as caught:
+                self.resolve(value)
+            self.assertIn(f'write "in-force" or "{self.OLD}"', str(caught.exception))
+            self.assertEqual(len(str(caught.exception).splitlines()), 1)
+
+    def test_the_command_line_takes_the_same_names(self):
+        db = self.root / 'db.sqlite'
+        (self.root / 'config.json').write_text(json.dumps({**CONFIG, 'price_book': 'in-force'}))
+
+        def run(*argv):
+            with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()) as err:
+                return main(list(argv)), err.getvalue()
+
+        self.assertEqual(run('ingest', '--config', str(self.root / 'config.json'), '--db', str(db))[0], 0)
+        for value in ('in-force', self.OLD, str(PRICES / self.OLD)):
+            code, err = run('report', '--db', str(db), '--prices', value)
+            self.assertEqual(code, 0, f'{value}: {err}')
+        for value in (f'gone/{self.OLD}', ''):
+            self.assertEqual(run('report', '--db', str(db), '--prices', value)[0], 2, value)
+
+    def command(self, *argv):
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()) as err:
+            return main(list(argv)), err.getvalue()
+
+    def test_ingest_reads_the_configured_path_from_the_configurations_folder(self):
+        """Fault: a path is read against the working folder, keeps its `~`, or loses its folders."""
+        folder, home, elsewhere = (self.root / name for name in ('config', 'home', 'elsewhere'))
+        for each in (folder, home, elsewhere):
+            each.mkdir()
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(elsewhere)
+
+        def ingest(value):
+            (folder / 'config.json').write_text(json.dumps({**CONFIG, 'price_book': value}))
+            db = self.root / 'db.sqlite'
+            db.unlink(missing_ok=True)
+            with mock.patch.dict(os.environ, {'HOME': str(home), 'USERPROFILE': str(home)}):
+                code, err = self.command('ingest', '--config', str(folder / 'config.json'), '--db', str(db))
+            if code:
+                return code, err
+            with sqlite3.connect(db) as stored:
+                return code, '\n'.join(stored.iterdump())
+
+        for where, value in ((folder, 'mine.json'), (home, '~/mine.json')):
+            (where / 'mine.json').write_text(json.dumps({'as_of': f'mark-{where.name}', 'source': 'test', 'models': {}}))
+            code, out = ingest(value)
+            self.assertEqual(code, 0, out)
+            self.assertIn(f'mark-{where.name}', out)
+        dead = str(self.root / 'gone' / self.OLD)
+        code, err = ingest(dead)
+        self.assertEqual(code, 2)
+        self.assertEqual(json.loads(err)['message'].split(':')[0], f'No price book at {dead}')
+
+    def test_the_sentence_names_the_value_as_written(self):
+        """Fault: `./name` is told to write what the sentence already shows it wrote."""
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.root)
+        (self.root / 'config.json').write_text(json.dumps(CONFIG))
+        self.assertEqual(self.command('ingest', '--config', 'config.json', '--db', 'db.sqlite')[0], 0)
+        code, err = self.command('report', '--db', 'db.sqlite', '--prices', f'./{self.OLD}')
+        self.assertEqual(code, 2)
+        self.assertIn(f'No price book at ./{self.OLD}: write', err)
+
+    def test_in_force_wins_over_a_file_of_that_name(self):
+        """Fault: `in-force` is looked up after the file check."""
+        (self.root / 'in-force').write_text('{}')
+        self.assertEqual(self.resolve('in-force'), BOOK)
+
+    def test_only_a_book_name_is_taken_from_the_shipped_folder(self):
+        """Fault: any file of the shipped folder answers to its bare name."""
+        self.assertTrue((PRICES / 'PRICE_BOOK').is_file())
+        self.assertEqual(self.resolve('PRICE_BOOK'), self.root / 'PRICE_BOOK')
+
+    def test_a_dead_symlink_is_a_file_the_person_named(self):
+        """Fault: the shipped book silently replaces it."""
+        try:
+            (self.root / self.OLD).symlink_to(self.root / 'nowhere')
+        except OSError:
+            self.skipTest('no symlinks here')
+        self.assertEqual(self.resolve(self.OLD), self.root / self.OLD)
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.root)
+        self.assertEqual(resolve_price_book(self.OLD, Path(self.OLD)), Path(self.OLD))
+
+    def test_a_symlink_in_the_shipped_folder_is_not_a_shipped_book(self):
+        """Fault: the symlink check is dropped."""
+        (self.root / 'real.json').write_text('{}')
+        shipped = self.root / 'shipped'
+        shipped.mkdir()
+        try:
+            (shipped / self.OLD).symlink_to(self.root / 'real.json')
+        except OSError:
+            self.skipTest('no symlinks here')
+        with mock.patch.object(cli, 'PRICES', shipped):
+            self.assertEqual(self.resolve(self.OLD), self.root / self.OLD)
+
+    @unittest.skipIf(not hasattr(os, 'geteuid') or os.geteuid() == 0, 'root can read every folder')
+    def test_an_unreadable_folder_keeps_its_own_reason(self):
+        """Fault: a file that may be there is taken for a missing one."""
+        locked = self.root / 'locked'
+        locked.mkdir()
+        (self.root / 'config.json').write_text(json.dumps(CONFIG))
+        db = str(self.root / 'db.sqlite')
+        self.assertEqual(self.command('ingest', '--config', str(self.root / 'config.json'), '--db', db)[0], 0)
+        locked.chmod(0)
+        try:
+            code, err = self.command('report', '--db', db, '--prices', str(locked / self.OLD))
+        finally:
+            locked.chmod(0o755)
+        self.assertEqual(code, 2)
+        self.assertIn('Permission denied', err)
 
 
 if __name__ == '__main__':
