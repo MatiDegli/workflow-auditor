@@ -231,4 +231,6 @@ def series_status(periods):
 def report_pointer(options):
     """For runs, context and categories, which carry no coverage. The database is a path, so no command
     is written back: the options are named."""
+    if not options:
+        return "To see why, run report."
     return f"To see why, run report with the same {', '.join(options)} option{'' if len(options) == 1 else 's'}."

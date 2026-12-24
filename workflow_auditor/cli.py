@@ -8,10 +8,11 @@ import json
 import os
 import re
 import shutil
+import sqlite3
 import sys
 
 from .adapters import ingest, local_path, validate_config
-from . import __url__, __version__
+from . import __url__, __version__, folder
 from .acknowledgments import parse_acknowledgments
 from .labels import read_labels
 from .model import timestamp
@@ -24,6 +25,7 @@ from .visual_page import check_output, document, write
 
 UNPRICED_WORDS = {"model_not_in_price_book": "not in the price book", "missing_counter": "missing counter",
                   "speed_geo_mismatch": "speed or geo mismatch", "no_matching_tier": "no matching tier"}
+DB_HELP = "Default: history.sqlite of the tool's folder, ~/.workflow-auditor"
 
 
 def load(path: Path) -> dict:
@@ -328,7 +330,7 @@ def given_options(args: argparse.Namespace) -> tuple[str, ...]:
              if getattr(args, name, None)]
     given += [name for name, default in (("activity", "buckets"), ("bucket_seconds", 600))
               if getattr(args, name, default) != default]
-    return ("--db", *("--" + name.replace("_", "-") for name in given))
+    return (*(["--db"] if args.db else []), *("--" + name.replace("_", "-") for name in given))
 
 
 PRICE_BOOK_NAME = re.compile(r"prices-[0-9]{8}\.json")
@@ -416,18 +418,39 @@ def initial_config() -> tuple[dict, list[str], list[str]]:
     return config, registered, not_found
 
 
+def write_new(path: Path, text: str) -> None:
+    """Write a file that must not be there: a file or a symlink of that name is neither replaced nor followed."""
+    data, made = text.encode("utf-8"), False
+    try:
+        with open(path, "xb") as handle:
+            made = True
+            handle.write(data)
+    except FileExistsError:
+        raise ValueError(f"Configuration already exists: {path}") from None
+    except OSError as exc:
+        if made:  # Half a configuration would stop the next init-config and break ingest.
+            path.unlink(missing_ok=True)
+        raise ValueError(f"Cannot write {path}: {exc.strerror}") from None
+
+
+def name_database(path: Path | None) -> None:
+    """Say on stderr which database was read, when --db did not say it."""
+    if path and sys.stderr:  # None when it is closed, and print would then use stdout.
+        print(f"Database: {path}", file=sys.stderr)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Offline multi-provider workflow accounting. No provider calls.")
     parser.add_argument("--version", action="version", version=f"workflow-auditor {__version__} {__url__}")
     commands = parser.add_subparsers(dest="command", required=True)
     imp = commands.add_parser("ingest", help="Import registered local sources as accounting metadata")
-    imp.add_argument("--config", type=Path, required=True)
-    imp.add_argument("--db", type=Path, required=True)
+    imp.add_argument("--config", type=Path, help="Give it with --db, or neither: sources.json of the tool's folder")
+    imp.add_argument("--db", type=Path, help="Give it with --config, or neither: history.sqlite of the tool's folder")
     init = commands.add_parser("init-config", help="Write an editable source configuration; does not import")
-    init.add_argument("--output", type=Path, required=True)
+    init.add_argument("--output", type=Path, help="Default: sources.json of the tool's folder, ~/.workflow-auditor")
     for command in ("report", "compare", "series", "runs", "context", "categories"):
         sub = commands.add_parser(command)
-        sub.add_argument("--db", type=Path, required=True)
+        sub.add_argument("--db", type=Path, help=DB_HELP)
         sub.add_argument("--since", help="Inclusive ISO timestamp, explicit UTC offset required")
         sub.add_argument("--until", help="Exclusive ISO timestamp, explicit UTC offset required")
         for option in ("repo", "provider", "role", "agent", "model"):
@@ -460,7 +483,7 @@ def main(argv: list[str] | None = None) -> int:
             for option in ("before-start", "before-end", "after-start", "after-end"):
                 sub.add_argument("--" + option, required=True)
     page = commands.add_parser("html", help="Write the visual report: one HTML file, opened from disk")
-    page.add_argument("--db", type=Path, required=True)
+    page.add_argument("--db", type=Path, help=DB_HELP)
     page.add_argument("--output", type=Path, required=True, help="The file to write; only an earlier visual report is replaced")
     page.add_argument("--until", help="Exclusive ISO timestamp, explicit UTC offset required (default: the end of the last day with data)")
     page.add_argument("--tz", default="UTC", help="Zone of the days: IANA name or fixed offset; write a negative offset attached: --tz=-03:00")
@@ -469,30 +492,47 @@ def main(argv: list[str] | None = None) -> int:
     page.add_argument("--acknowledgments", type=Path, help="Explicit source-issue acknowledgments file")
     page.add_argument("--hide-names", action="store_true", help="Leave the names of repositories, tasks, custom roles and private providers out of the file; model names stay")
     args = parser.parse_args(argv)
-    store = None
+    store, default_db = None, None
     try:
         if args.command == "init-config":
-            if args.output.exists():
+            target = args.output or folder.sources_file()
+            if args.output and target.exists():
                 raise ValueError("Configuration already exists")
             config, registered, not_found = initial_config()
-            args.output.write_text(json.dumps(config, indent=2, ensure_ascii=False, allow_nan=False) + "\n", encoding="utf-8")
-            print(json.dumps({"config": str(args.output), "registered": registered, "not_found": not_found}))
+            text = json.dumps(config, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
+            if args.output:
+                target.write_text(text, encoding="utf-8")
+            else:
+                folder.make()
+                write_new(target, text)
+            print(json.dumps({"config": str(target), "registered": registered, "not_found": not_found}))
             return 0
         elif args.command == "ingest":
-            config = load(args.config)
+            if (args.config is None) != (args.db is None):
+                raise ValueError("Give ingest both --config and --db, or neither: a second configuration over one "
+                                 "database retires what the first registered")
+            config_path, db = args.config, args.db
+            if db is None:
+                config_path = folder.present(folder.sources_file(), "sources", "init-config")
+                db = folder.database()
+            config = load(config_path)
             book = config.get("price_book")
             if book:
-                path = Path(book).expanduser()
-                config["prices"] = load(resolve_price_book(book, path if path.is_absolute() else args.config.parent / path))
+                path = Path(os.path.expanduser(book))  # Without a home, "~" stays as written.
+                config["prices"] = load(resolve_price_book(book, path if path.is_absolute() else config_path.parent / path))
             validate_config(config)
-            store = Store(args.db)
+            store = Store(db)
             result = ingest(store, config)
         else:
+            db = args.db
+            if db is None:
+                first = "ingest" if os.path.lexists(folder.sources_file()) else "init-config, then ingest,"
+                db = default_db = folder.present(folder.database(), "database", first)
             if args.command == "html":
                 check_output(args.output)  # Before the work, and again when writing.
             else:
                 sel = selection(args)
-            store = Store(args.db, readonly=True)
+            store = Store(db, readonly=True)
             prices = None if args.prices is None else load(resolve_price_book(args.prices, Path(args.prices)))
             acknowledgments = None
             if getattr(args, "acknowledgments", None) is not None:
@@ -505,6 +545,7 @@ def main(argv: list[str] | None = None) -> int:
                 data = figures(store, timestamp(args.until) if args.until else None, args.tz, prices,
                                read_labels(args.labels) if args.labels else None, acknowledgments, args.hide_names)
                 write(args.output, document(data))
+                name_database(default_db)
                 statuses = "; ".join(f"{p['n']} days: {p['views'][0]['status']}" for p in data["periods"])
                 print(f"Visual report to {data['until']} ({data['zone']}). {statuses}.")
                 print(args.output.resolve())
@@ -541,8 +582,9 @@ def main(argv: list[str] | None = None) -> int:
             output.write_text(text, encoding="utf-8")
         else:
             sys.stdout.write(text)
+        name_database(default_db)  # Last: after an error, the error is the only thing on stderr.
         return 0
-    except (ValueError, OSError, TypeError, KeyError) as exc:
+    except (ValueError, OSError, TypeError, KeyError, sqlite3.OperationalError) as exc:
         print(json.dumps({"error": type(exc).__name__, "message": str(exc)}), file=sys.stderr)
         return 2
     finally:

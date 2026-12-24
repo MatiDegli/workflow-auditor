@@ -269,7 +269,7 @@ class CodexCopyTests(unittest.TestCase):
         self.assertEqual(self.input(report(reader, Selection())), 1000)
         with self.store.db:
             self.store.db.execute("UPDATE metadata SET value='3' WHERE key='schema_version'")
-        with self.assertRaisesRegex(ValueError, "Unsupported database schema"):
+        with self.assertRaisesRegex(ValueError, "newer version of workflow-auditor wrote this database .schema 3.: upgrade"):
             Store(path, readonly=True)
 
     def test_15_rotated_file_of_the_earlier_adapter(self):

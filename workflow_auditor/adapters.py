@@ -51,7 +51,10 @@ def local_path(value: str) -> Path:
     value = value.replace("\\", "/")
     if re.match(r"^[a-zA-Z]:/", value):
         value = "/mnt/" + value[0].lower() + value[2:]
-    return Path(value).expanduser()
+    try:
+        return Path(value).expanduser()
+    except RuntimeError:  # No HOME and no account to take it from, or no such user.
+        raise ValueError(f"There is no home folder for {value}: write the whole path") from None
 
 
 def repo_name(cwd: str | None, source: dict, config: dict, fallback: str | None = None) -> str:

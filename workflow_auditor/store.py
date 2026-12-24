@@ -37,6 +37,9 @@ class Store:
                 if version is None:
                     raise ValueError(f"Not a workflow-auditor database: {path}")
                 if version[0] not in ("1", "2"):  # 2: some row holds Codex copy keys.
+                    if str(version[0]).isdecimal() and int(version[0]) > 2:
+                        raise ValueError(f"A newer version of workflow-auditor wrote this database (schema "
+                                         f"{version[0]}): upgrade to read it: {path}")
                     raise ValueError("Unsupported database schema")
             if not readonly:
                 self._initialize()

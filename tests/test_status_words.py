@@ -420,10 +420,12 @@ class Commands(unittest.TestCase):
                 self.output(command, "--format", kind)
 
     def test_given_options(self):
-        args = cli.argparse.Namespace(since="s", until=None, repo=["r"], descendants=True, prices=Path("p"),
+        args = cli.argparse.Namespace(db=Path("d"), since="s", until=None, repo=["r"], descendants=True, prices=Path("p"),
                                       activity="observed", bucket_seconds=300)
         self.assertEqual(cli.given_options(args), ("--db", "--since", "--repo", "--descendants", "--prices",
                                                    "--activity", "--bucket-seconds"))
+        args.db = None  # Left to the default: the sentence must not tell the person to give it.
+        self.assertNotIn("--db", cli.given_options(args))
 
     def test_ready_says_nothing(self):
         self.put(issues=())

@@ -210,8 +210,26 @@ amounts are known amounts only.
 ## Importing your own logs
 
 ```bash
+python3 audit.py init-config
+python3 audit.py ingest
+python3 audit.py report
+```
+
+These use the tool's own folder, `~/.workflow-auditor`. It holds `sources.json`, the configuration
+`init-config` writes, which you may edit (Windows roots, repository aliases, roles, price book), and
+`history.sqlite`, the database `ingest` fills. `WORKFLOW_AUDITOR_HOME` moves the folder: set it to an
+absolute path or one that starts with `~`, and move there everything the folder holds. To back it up,
+copy the whole folder. Do either while no `ingest` is running. To start over or remove your data,
+delete it; the database can keep history whose logs are gone, so that history can be lost.
+`init-config` makes the folder private to you; one that was already there keeps its permissions.
+
+A query or `html` without `--db` reads that database and says which on stderr.
+
+With paths of your own, `init-config` takes `--output`, and `ingest` takes `--config` and `--db`, both
+or neither: a second configuration over one database retires what the first registered.
+
+```bash
 python3 audit.py init-config --output my-sources.json
-# Editing my-sources.json is optional: add Windows roots, repository aliases, roles or the price book.
 python3 audit.py ingest --config my-sources.json --db data/my-workflow.sqlite
 python3 audit.py report --db data/my-workflow.sqlite --group-by repo,provider,role --format markdown
 ```
