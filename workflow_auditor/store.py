@@ -79,6 +79,11 @@ class Store:
           event_key TEXT NOT NULL, payload TEXT NOT NULL,
           PRIMARY KEY(source_id,event_key));
         CREATE INDEX IF NOT EXISTS event_lookup ON observations(event_key);
+        CREATE TABLE IF NOT EXISTS quota (
+          source_id TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+          n INTEGER NOT NULL, at REAL NOT NULL, limit_id TEXT, minutes INTEGER NOT NULL,
+          used REAL NOT NULL, resets_at INTEGER NOT NULL, balance TEXT,
+          PRIMARY KEY(source_id,n)) WITHOUT ROWID;
         INSERT OR IGNORE INTO metadata VALUES ('schema_version','1');
         COMMIT;
         """)
@@ -179,7 +184,8 @@ class Store:
             self._rows += rows
 
     def replace_source(self, source_id: str, registration: str, path: str, digest: str,
-                       events: list[Event], detail: dict, primary: bool = True) -> None:
+                       events: list[Event], detail: dict, primary: bool = True,
+                       quota: list[tuple] | tuple = ()) -> None:
         # Replacement and all its observations commit atomically. No raw text is stored.
         # A Claude response seen under several runs in one file is stored once per run (event_key
         # "key:run"): only events() sees every source and so ranks runs by their own activity.
@@ -205,14 +211,16 @@ class Store:
             detail["provenance_valid"], detail["provenance_reason"] = receipt_matches(
                 {**detail, "sha256": digest}, source, config)
         row = (source_id, registration, path, digest, "imported", json.dumps(detail))
+        readings = [(source_id, n, *reading) for n, reading in enumerate(quota)]
         codex_copies = any(e.origin_keys or e.base_keys for e in events)
 
         def write() -> None:
             self.db.execute("INSERT OR REPLACE INTO sources VALUES (?,?,?,?,?,?)", row)
             self.db.executemany("INSERT INTO observations VALUES (?,?,?)", observations)
+            self.db.executemany("INSERT INTO quota VALUES (?,?,?,?,?,?,?,?)", readings)
             if codex_copies:
                 self.db.execute("UPDATE metadata SET value='2' WHERE key='schema_version'")
-        self._store(1 + len(observations), write, registration, path, *(key for _, key, _ in observations))
+        self._store(1 + len(observations) + len(readings), write, registration, path, *(key for _, key, _ in observations))
 
     def replay_receipts(self, source: dict, config: dict) -> None:
         from .retention import receipt_matches
@@ -248,8 +256,9 @@ class Store:
         detail["receipt"].pop("roots")
         content = hashlib.sha256(json.dumps([digest, status, {k: v for k, v in detail.items() if k not in (
             "read", "primary", "matching_roots", "membership_settings")}]).encode())
-        for row in self.db.execute("SELECT event_key,payload FROM observations WHERE source_id=? ORDER BY event_key", (source_id,)):
-            content.update(json.dumps(row).encode())
+        for rows in ("event_key,payload FROM observations WHERE source_id=? ORDER BY event_key", "* FROM quota WHERE source_id=? ORDER BY n"):
+            for row in self.db.execute(f"SELECT {rows}", (source_id,)):
+                content.update(json.dumps(row).encode())
         return content.hexdigest()
 
     def failed_source(self, source_id: str, registration: str, path: str, code: str, primary: bool | None = None) -> None:

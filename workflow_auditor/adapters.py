@@ -13,6 +13,7 @@ import sys
 import time
 
 from .model import Event, Tokens, identifier, money, number, optional_number, timestamp
+from .quota_readings import QuotaReadings
 from .store import Store
 from .retention import capture, captured_file, parent_directory_present, input_shape, result_shape, root_states, membership, membership_settings, suppress_empty, excluded, logical_path
 
@@ -240,6 +241,7 @@ class Parsed:
     raw_lines: int
     receipt: dict
     codex_copy: dict = field(default_factory=dict)  # A fork's parent, the lines its issues name, and the run of a file without rows.
+    quota: list[tuple] = field(default_factory=list)  # Codex's readings of the account's limits.
 
 
 def recorded_time(raw: object) -> float | None:
@@ -316,7 +318,7 @@ def parse(path: Path, source: dict, config: dict, folder: Callable[[str | None],
     attribution = Attribution(source, config, folder)
     def finish(events, issues, digest, lines):
         receipt = capture(source, digest, list(attribution.pairs.values()), attribution.replayable)
-        return Parsed(events, issues, digest, lines, receipt, codex_copy)
+        return Parsed(events, issues, digest, lines, receipt, codex_copy, quota.rows())
     issues: list[dict] = []
     events: list[Event] = []
     digest = hashlib.sha256()
@@ -328,6 +330,7 @@ def parse(path: Path, source: dict, config: dict, folder: Callable[[str | None],
     result_cost: str | None = None
     settings: dict = {}
     codex_copy: dict = {}
+    quota = QuotaReadings()
     meta_line = 0
     # Codex: the provider of the last settings record, and whether the file may hold another thread's records.
     settings_provider: str | None = None
@@ -431,6 +434,10 @@ def parse(path: Path, source: dict, config: dict, folder: Callable[[str | None],
                         settings_provider = value
                 if row.get("type") != "event_msg" or payload.get("type") != "token_count":
                     continue
+                try:  # Before a counter that is repeated or missing is left; an odd reading is not an issue of the usage.
+                    quota.add(line, recorded_time(row.get("timestamp")), payload)
+                except (*SHAPE_ERRORS, ArithmeticError):
+                    pass
                 if "info" in payload and payload["info"] is None and isinstance(payload.get("rate_limits"), dict):
                     if output:
                         awaiting.append(line)
@@ -634,7 +641,7 @@ def validate_config(config: dict) -> None:
 
 
 # The modules that decide what is stored of a file: editing any of them reads every file again.
-READ_BY = ("adapters.py", "model.py", "retention.py", "store.py")
+READ_BY = ("adapters.py", "model.py", "quota_readings.py", "retention.py", "store.py")
 
 
 def code_digest() -> str | None:
@@ -769,7 +776,7 @@ def ingest(store: Store, config: dict, progress=None, full: bool = False) -> dic
                                           **({"codex_copy": parsed.codex_copy} if parsed.codex_copy else {}),
                                           "membership_settings": membership_settings(source),
                                           "role_metadata": "sidecar agentType or explicit configuration", "bytes": before.st_size,
-                                          **({"read": read} if read else {})}, primary)
+                                          **({"read": read} if read else {})}, primary, parsed.quota)
                     imported += 1
                     if skipped:
                         again.append((path, files, source_id, stored))

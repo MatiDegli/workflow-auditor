@@ -41,7 +41,7 @@ def content(path, order=True):
     with closing(sqlite3.connect(path)) as db:
         assert db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
         tables = [name for name, in db.execute("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")]
-        return {t: sorted(db.execute(f"SELECT {'rowid,' if order else ''}* FROM {t}").fetchall()) for t in tables}
+        return {t: sorted(db.execute(f"SELECT {'rowid,' if order and t != 'quota' else ''}* FROM {t}").fetchall()) for t in tables}
 
 
 def comparable(path):
@@ -158,8 +158,9 @@ class RandomHistoryTests(GroupedCase):
                 rows = [turn(name) for _ in range(R.randint(1, 5))]
             else:
                 rows = [{"type": "session_meta", "payload": {"id": name, "cwd": str(R.choice(homes)), "forked_from_id": R.choice([None, "f01", "f02"])}},
-                        *({"type": "event_msg", "timestamp": f"{DAY}{10 + i}Z", "payload": {"type": "token_count", "info": {
-                            "total_token_usage": {"input_tokens": 10 * i, "output_tokens": i}}}} for i in range(1, R.randint(2, 5)))]
+                        *({"type": "event_msg", "timestamp": f"{DAY}{10 + i}Z", "payload": {"type": "token_count", "rate_limits": {
+                            "limit_id": R.choice(["codex", "ODD", None]), "primary": {"used_percent": R.randint(1, 9), "window_minutes": 300, "resets_at": 1}},
+                            "info": {"total_token_usage": {"input_tokens": 10 * i, "output_tokens": i}}}} for i in range(1, R.randint(2, 5)))]
             ({"c": claude, "x": codex}[kind] / f"{name}.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
 
         def change():
