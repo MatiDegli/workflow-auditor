@@ -18,8 +18,8 @@ import time
 from .acknowledgments import match_acknowledgments
 from .labels import UNLABELED
 from .present import UNITS, acknowledged_count, clean, count, counted, unknown_usage
-from .query import (Selection, _instants, _load, _settle, _view, _Windows, activity, agent_intervals,
-                    metrics, parse_zone, value)
+from .query import (Quotes, Selection, _instants, _load, _settle, _view, _Windows, activity, agent_intervals,
+                    metrics, parse_zone)
 from .model import merge_intervals
 from .status_words import README, causes, missing
 
@@ -172,7 +172,7 @@ def _thin(events, since, until, edges):
 
 class _Report:
     def __init__(self, loaded, book, zone, zone_name, until, assignment, dispositions, matched, acknowledgments, hidden):
-        self.loaded, self.book, self.zone, self.zone_name = loaded, book, zone, zone_name
+        self.loaded, self.quotes, self.zone, self.zone_name = loaded, Quotes(book), zone, zone_name
         self.assignment, self.dispositions, self.matched = assignment, dispositions, matched
         self.acknowledgments, self.hidden = acknowledgments, hidden
         self.repos = _Names("Repository", hidden, (UNATTRIBUTED,))
@@ -188,7 +188,6 @@ class _Report:
                 self.starts[e.provider] = min(at, self.starts.get(e.provider, at))
         near = [e for e in loaded.events if e.time_kind != "point" or e.at is None or longest[0] <= e.at < until]
         thin = _thin(loaded.events, first[0], until, edges)
-        self.quotes = {}
         everything = _Tool(replace(loaded, events=near), replace(loaded, events=thin), None)
         crossers = []
         present, self.clients = Counter(), defaultdict(set)
@@ -200,12 +199,6 @@ class _Report:
         if len(self.providers) > 1:
             self.tools += [_Tool(*(replace(loaded, events=[e for e in events if e.provider == p]) for events in (near, thin)), p)
                            for p in self.providers]
-
-    def quote(self, event, book):
-        """`value`, once per event: the views share their events."""
-        if id(event) not in self.quotes:
-            self.quotes[id(event)] = value(event, book)
-        return self.quotes[id(event)]
 
     def described_tools(self):
         result, spare, names = [], "other", {hidden: _Names("Tool", hidden) for hidden in (True, False)}
@@ -287,7 +280,7 @@ class _Report:
 
     def run(self, use, events):
         rows, trust = use.rows + use.crossers, use.trust
-        measured = metrics(events, use.selection, self.book, trust, quote_of=self.quote, hours=use.activity)
+        measured = metrics(events, use.selection, self.quotes, trust, hours=use.activity)
         intervals, silent = agent_intervals(rows, use.selection)
         busy = merge_intervals([i for values in intervals.values() for i in values])
         start, end = busy[0][0], busy[-1][1]
@@ -405,11 +398,12 @@ class _Report:
         """The use of a tool in a period, the overlaps withheld from it, its report and its events."""
         use, overlap = self.use(tool, *self.windows[days][0])
         selection, events, omitted, crossers = tool.window(tool.full, *self.windows[days][0])
-        return use, overlap, _view(self.loaded, selection, self.book, events, omitted, tool.full.tree_issues, crossers=crossers,
+        return use, overlap, _view(self.loaded, selection, self.quotes, events, omitted, tool.full.tree_issues, crossers=crossers,
                                    acknowledgments=self.acknowledgments, dispositions=self.dispositions, matched=self.matched,
-                                   quote_of=self.quote, hours=use.activity), events
+                                   hours=use.activity), events
 
     def data(self, now, hidden):
+        book = self.quotes.book
         amounts = {(tool.provider, n): self.amounts(tool, n) for n in PERIODS for tool in self.tools}
         by_day = [self.days(tool) for tool in self.tools]
         # The longest period first, so names are numbered by their hours in it.
@@ -417,7 +411,7 @@ class _Report:
                    for n in sorted(PERIODS, reverse=True)}
         return {"zone": self.zone_name, "made": datetime.fromtimestamp(now, self.zone).date().isoformat(),
                 "until": self.last_day.isoformat(), "hidden": hidden, "tools": self.described_tools(),
-                "prices": {"any": bool(self.book.get("models")), "as_of": self.book.get("as_of") if isinstance(self.book.get("as_of"), str) else None},
+                "prices": {"any": bool(book.get("models")), "as_of": book.get("as_of") if isinstance(book.get("as_of"), str) else None},
                 "periods": [{"n": n, "since": datetime.fromtimestamp(self.windows[n][0][0], self.zone).date().isoformat(),
                              "views": periods[n]} for n in PERIODS],
                 "repos": self.repos.shown, "roles": self.roles.shown, "labels": self.labels.shown, "models": self.models.shown}

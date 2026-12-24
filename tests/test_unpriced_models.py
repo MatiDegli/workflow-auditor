@@ -10,7 +10,7 @@ import unittest
 import frozen_output
 from workflow_auditor.cli import main, markdown
 from workflow_auditor.model import Event, Tokens, timestamp
-from workflow_auditor.query import Selection, report, series, unpriced_reason, value
+from workflow_auditor.query import Selection, price, report, series, value
 from workflow_auditor.store import Store
 
 START = timestamp('2026-10-20T10:00:00Z')
@@ -45,6 +45,11 @@ LISTED = [{'provider': 'test', 'model': 'example-model', 'unpriced_events': 3, '
 BULLET = ('- Models with unpriced events: example-model (test, 3 events, not in the price book); '
           'priced-model (test, 3 events, missing counter); example-model (other, 1 event, not in the price book); '
           'tiered-model (test, 1 event, no matching tier).')
+
+
+def unpriced_reason(e, book):
+    quote = price(e, book, {})
+    return quote if isinstance(quote, str) else None
 
 
 def event(key='one', model='priced-model', provider='test', tokens=Tokens(100, 0, 0, 10), **kw):
@@ -353,7 +358,7 @@ class UnpricedModelsTests(unittest.TestCase):
         self.assertIn('tiered-model (test, 3 events, no matching tier)', markdown(self.view()))
 
     def test_unpriced_reason_is_none_exactly_when_value_quotes(self):
-        """Fault: unpriced_reason and value disagree, or the list counts events the summary does not."""
+        """Fault: a reason comes with a quote, or the list counts events the summary does not."""
         events = sweep()
         self.put(events)
         no_tiers = {'models': {m: {'unit': 'test_units', 'tiers': []} for m in MODELS}}

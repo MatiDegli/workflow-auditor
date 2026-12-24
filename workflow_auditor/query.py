@@ -12,7 +12,7 @@ import re
 
 from .labels import UNLABELED, Labels
 from .acknowledgments import Acknowledgments, FIELDS, match_acknowledgments
-from .model import INFORMATIONAL, MISMATCH, Event, PRICED_FIELDS, TOKEN_FIELDS, issue_touches, merge_intervals, money
+from .model import INFORMATIONAL, MISMATCH, Event, TOKEN_FIELDS, issue_touches, merge_intervals, money
 from .store import Store
 
 
@@ -181,65 +181,125 @@ def activity(events: list[Event], selection: Selection, trustworthy: bool = True
             "parallelism": agent_hours / project if project and complete else None}
 
 
-def value(event: Event, book: dict) -> tuple[str, Decimal, Decimal] | None:
-    spec = book.get("models", {}).get(event.model)
-    if spec is None or event.tokens.fresh is None or event.tokens.output_total is None or MISMATCH in (event.speed, event.geo):
-        return None
-    tiers = spec["tiers"]
-    if event.time_kind != "aggregate":
-        tiers = [p for p in tiers if p.get("min_context", 0) <= event.tokens.input_total <= p.get("max_context", float("inf"))]
-    if not tiers:
-        return None
-    t = event.tokens
-    costs = []
-    for p in tiers:
-        w5, w1 = t.write_5m or 0, t.write_1h or 0
-        unknown = (t.cache_write or 0) - w5 - w1
-        parts = [(t.fresh, p["input"]), (t.cache_read or 0, p["read"]), (t.output_total, p["output"]),
-                 (w5, p.get("write_5m", p["input"])), (w1, p.get("write_1h", p["input"]))]
-        base = sum(Decimal(n) * Decimal(money(rate)) for n, rate in parts)
-        wrates = [Decimal(money(p.get(k, p["input"]))) for k in ("write_5m", "write_1h")]
-        factor = Decimal(2 if event.speed == "fast" else 1) if event.client == "claude_code" else Decimal(1)
-        if event.client == "claude_code" and event.geo == "us":
-            factor *= Decimal("1.1")
-        costs += [(base + Decimal(unknown) * min(wrates)) / 1000000 * factor,
-                  (base + Decimal(unknown) * max(wrates)) / 1000000 * factor]
-    return spec["unit"], min(costs), max(costs)
-
-
-# Why value gives no quote, in the order unpriced_reason checks them.
+# Why an event has no quote, in the order price checks them.
 UNPRICED_REASONS = ("model_not_in_price_book", "missing_counter", "speed_geo_mismatch", "no_matching_tier")
 
 
-def unpriced_reason(event: Event, book: dict) -> str | None:
-    """Why value gives no quote: its checks, in its order. None exactly when value quotes."""
+class Reading(NamedTuple):
+    """The rates of one tier, with one of the two that cache writes of unknown lifetime can have."""
+    fresh: Decimal
+    read: Decimal
+    output: Decimal
+    write_5m: Decimal
+    write_1h: Decimal
+    unknown: Decimal
+
+
+class Quote(NamedTuple):
+    unit: str
+    low: Decimal
+    high: Decimal
+    cheapest: Reading  # The first reading whose total is low, and the first whose total is high.
+    dearest: Reading
+
+
+def readings(tier: dict) -> tuple[Reading, ...]:
+    """The cheaper reading of a tier, then the dearer; one when both write rates are equal."""
+    rates = [Decimal(money(rate)) for rate in (tier["input"], tier["read"], tier["output"],
+                                               tier.get("write_5m", tier["input"]), tier.get("write_1h", tier["input"]))]
+    low, high = min(rates[3:]), max(rates[3:])
+    return (Reading(*rates, low),) if low == high else (Reading(*rates, low), Reading(*rates, high))
+
+
+def service_factor(event: Event) -> Decimal:
+    factor = Decimal(2 if event.speed == "fast" else 1) if event.client == "claude_code" else Decimal(1)
+    return factor * Decimal("1.1") if event.client == "claude_code" and event.geo == "us" else factor
+
+
+def price(event: Event, book: dict, prepared: dict) -> Quote | str:
+    """The list estimate of an event, or the first of UNPRICED_REASONS that applies.
+    `prepared` keeps the readings of the book's tiers, by model and position: each is converted when an event
+    first needs it, so a wrong rate that no event uses is no error. It must not outlive a change of the book."""
     spec = book.get("models", {}).get(event.model)
     if spec is None:
         return "model_not_in_price_book"
-    if event.tokens.fresh is None or event.tokens.output_total is None:
+    t = event.tokens
+    fresh = t.fresh
+    if fresh is None or t.output_total is None:
         return "missing_counter"
     if MISMATCH in (event.speed, event.geo):
         return "speed_geo_mismatch"
     tiers = spec["tiers"]
     if event.time_kind != "aggregate":
-        tiers = [p for p in tiers if p.get("min_context", 0) <= event.tokens.input_total <= p.get("max_context", float("inf"))]
-    return None if tiers else "no_matching_tier"
+        tiers = [(i, p) for i, p in enumerate(tiers) if p.get("min_context", 0) <= t.input_total <= p.get("max_context", math.inf)]
+    elif tiers:
+        tiers = enumerate(tiers)
+    if not tiers:
+        return "no_matching_tier"
+    w5, w1 = t.write_5m or 0, t.write_1h or 0
+    unknown = t.cache_write - w5 - w1
+    factor = service_factor(event)
+    low = high = cheapest = dearest = None
+    for position, tier in tiers:
+        choices = prepared.get((event.model, position))
+        if choices is None:
+            choices = prepared[(event.model, position)] = readings(tier)
+        rates = choices[0]
+        # The 0 and the terms of 0 tokens stay: they decide how many decimals the sum is written with.
+        base = (0 + fresh * rates.fresh + t.cache_read * rates.read + t.output_total * rates.output
+                + w5 * rates.write_5m + w1 * rates.write_1h)
+        for reading in choices if unknown else choices[:1]:  # Without such writes both have the same total.
+            total = (base + unknown * reading.unknown) / 1000000 * factor
+            if low is None or total < low:
+                low, cheapest = total, reading
+            if high is None or total > high:
+                high, dearest = total, reading
+    return Quote(spec["unit"], low, high, cheapest, dearest)
+
+
+def value(event: Event, book: dict) -> tuple[str, Decimal, Decimal] | None:
+    """The unit, minimum and maximum of one event's list estimate, outside a report."""
+    quote = price(event, book, {})
+    return None if isinstance(quote, str) else quote[:3]
+
+
+class Quotes:
+    """What a price book says of the events of one report, each priced once, when first asked for.
+    Made for each report and dropped with it. Kept by event key: a load has one event of each."""
+
+    def __init__(self, book: dict):
+        self.book, self.prepared, self.known = book, {}, {}
+
+    def of(self, event: Event) -> Quote | str | None:
+        """Its quote, or why it has none; None for known zero usage, whose price is not looked up."""
+        try:
+            return self.known[event.key]
+        except KeyError:
+            pass
+        quote = self.known[event.key] = None if known_zero_usage(event) else price(event, self.book, self.prepared)
+        return quote
+
+
+def _quotes(price_book: dict | None, config: dict) -> Quotes:
+    """The book a caller gives, even an empty one, goes before the stored one."""
+    return Quotes(price_book if price_book is not None else config.get("prices", {}))
 
 
 def known_zero_usage(event: Event) -> bool:
     """Known zero usage costs 0 whatever the model: reasoning and TTL splits are bounded by these
     counters. Any unknown counter keeps the event unpriced."""
-    return all(getattr(event.tokens, f) == 0 for f in PRICED_FIELDS)
+    t = event.tokens  # model.PRICED_FIELDS, written out because every event is asked.
+    return t.input_total == 0 and t.cache_read == 0 and t.cache_write == 0 and t.output_total == 0
 
 
-def metrics(events: list[Event], selection: Selection, book: dict, trustworthy: bool,
-            crossers=(), boundary: bool = False, quote_of=value, hours: dict | None = None) -> dict:
+def metrics(events: list[Event], selection: Selection, quotes: Quotes, trustworthy: bool,
+            crossers=(), boundary: bool = False, hours: dict | None = None) -> dict:
     consumption_complete = trustworthy and not boundary
     totals, known, missing_counts = {}, {}, {}
     for field_name in TOKEN_FIELDS:
         values = [getattr(e.tokens, field_name) for e in events]
-        known[field_name] = sum(v for v in values if v is not None)
-        missing_counts[field_name] = sum(v is None for v in values)
+        missing_counts[field_name] = values.count(None)
+        known[field_name] = sum(v for v in values if v is not None) if missing_counts[field_name] else sum(values)
         totals[field_name] = known[field_name] if not missing_counts[field_name] and consumption_complete else None
     if hours is None:  # A caller that has counted them for the same events can give them.
         hours = activity(events + list(crossers), selection, trustworthy)
@@ -248,18 +308,17 @@ def metrics(events: list[Event], selection: Selection, book: dict, trustworthy: 
     zero, unpriced = 0, 0
     for e in events:
         # Such an event is counted once, in zero_usage_events, and in no unit's priced_events.
-        if known_zero_usage(e):
-            zero += 1
-            continue
-        quote = quote_of(e, book)
+        quote = quotes.of(e)
         if quote is None:
+            zero += 1
+        elif isinstance(quote, str):
             unpriced += 1
         else:
-            unit, low, high = quote
-            prices[unit][0] += low
-            prices[unit][1] += high
-            prices[unit][2] += 1
-    quotes = [{"unit": unit, "known_min": str(values[0]), "known_max": str(values[1]),
+            sums = prices[quote.unit]
+            sums[0] += quote.low
+            sums[1] += quote.high
+            sums[2] += 1
+    listed = [{"unit": unit, "known_min": str(values[0]), "known_max": str(values[1]),
                "priced_events": int(values[2]), "complete_for_selection": int(values[2]) + zero == len(events) and not unpriced and consumption_complete,
                "per_agent_hour_min": str(values[0] / Decimal(str(denominator))) if denominator and not unpriced and consumption_complete and len(prices) == 1 else None,
                "per_agent_hour_max": str(values[1] / Decimal(str(denominator))) if denominator and not unpriced and consumption_complete and len(prices) == 1 else None}
@@ -272,22 +331,20 @@ def metrics(events: list[Event], selection: Selection, book: dict, trustworthy: 
             "input_tokens_per_agent_hour": totals["input_total"] / denominator if totals["input_total"] is not None and denominator else None,
             "output_tokens_per_agent_hour": totals["output_total"] / denominator if totals["output_total"] is not None and denominator else None,
             "cache_read_fraction": totals["cache_read"] / totals["input_total"] if totals["cache_read"] is not None and totals["input_total"] else None,
-            "list_estimates": quotes, "unpriced_events": unpriced, "zero_usage_events": zero,
+            "list_estimates": listed, "unpriced_events": unpriced, "zero_usage_events": zero,
             "cli_recorded_usd_estimate": {"known_total": str(sum(cli)), "events": len(cli),
                                           "complete_for_selection": bool(events) and len(cli) == len(events) and consumption_complete},
             "billed_cash": None, "subscription_quota_deduction": None,
             "accepted_outcomes": None, "cost_per_accepted_outcome": None}
 
 
-def unpriced_models(events: list[Event], book: dict) -> list[dict]:
+def unpriced_models(events: list[Event], quotes: Quotes) -> list[dict]:
     # The events behind metrics' unpriced_events, per provider and model, the most frequent first.
-    # Known zero usage costs 0 and is skipped by the same helper, so the counts still sum to it.
+    # They come from the same quotes, so the counts sum to it.
     listed: dict[tuple[str, str], dict] = {}
     for e in events:
-        if known_zero_usage(e):
-            continue
-        reason = unpriced_reason(e, book)
-        if reason is None:
+        reason = quotes.of(e)
+        if not isinstance(reason, str):
             continue
         entry = listed.setdefault((e.provider, e.model), {"provider": e.provider, "model": e.model, "unpriced_events": 0,
                                                           "known_input_tokens": 0, "known_output_tokens": 0, "reasons": {}})
@@ -307,14 +364,15 @@ def report(store: Store, selection: Selection, price_book: dict | None = None,
 
 
 def _report(store: Store, selection: Selection, price_book: dict | None = None,
-            acknowledgments: Acknowledgments | None = None) -> dict:
+            acknowledgments: Acknowledgments | None = None, quotes: Quotes | None = None) -> dict:
+    # quotes: those of another report on the same snapshot and book.
     loaded = _load(store)
     dispositions, matched = match_acknowledgments(acknowledgments, loaded) if acknowledgments is not None else ([], set())
-    book = price_book if price_book is not None else loaded.config.get("prices", {})
+    quotes = quotes or _quotes(price_book, loaded.config)
     assignment = selection.labels.assign(loaded.events) if selection.labels is not None else None
     crossers = []
     selected, omitted, tree_issues = select(loaded.events, selection, assignment, crossers=crossers)
-    return _view(loaded, selection, book, selected, omitted, tree_issues,
+    return _view(loaded, selection, quotes, selected, omitted, tree_issues,
                  revalued=price_book is not None, assignment=assignment, crossers=crossers,
                  acknowledgments=acknowledgments, dispositions=dispositions, matched=matched)
 
@@ -405,8 +463,10 @@ def _settle(loaded: _Loaded, selection: Selection, selected: list[Event], omitte
     for e in selected:
         granularity[(e.provider, e.run, e.model)].add(e.time_kind)
     overlap = {key for key, kinds in granularity.items() if kinds == {"point", "aggregate"}}
-    withheld = [e for e in selected if (e.provider, e.run, e.model) in overlap]
-    selected = [e for e in selected if (e.provider, e.run, e.model) not in overlap]
+    withheld = []
+    if overlap:
+        withheld = [e for e in selected if (e.provider, e.run, e.model) in overlap]
+        selected = [e for e in selected if (e.provider, e.run, e.model) not in overlap]
     touching = {index for index, issue in enumerate(loaded.source_issues)
                 if issue_touches(issue, selection.since, selection.until, selection.descendants)}
     effective_issues, acknowledged = touching - matched, touching & matched
@@ -417,9 +477,10 @@ def _settle(loaded: _Loaded, selection: Selection, selected: list[Event], omitte
                     bool(omitted["aggregate_crosses_boundary"]))
 
 
-def _view(loaded: _Loaded, selection: Selection, book: dict, selected: list[Event],
+def _view(loaded: _Loaded, selection: Selection, quotes: Quotes, selected: list[Event],
           omitted: dict, tree_issues: list[dict], revalued: bool = False, assignment=None, crossers=(),
-          acknowledgments: Acknowledgments | None = None, dispositions=(), matched=frozenset(), quote_of=value, hours=None) -> dict:
+          acknowledgments: Acknowledgments | None = None, dispositions=(), matched=frozenset(), hours=None) -> dict:
+    book = quotes.book
     labels_entry = ({"file_sha256": selection.labels.sha256, "labels": len(selection.labels.labels),
                      **assignment.counts(selected)} if selection.labels is not None else None)
     selected, withheld, overlap, touching, effective_issues, acknowledged, trust, boundary = _settle(
@@ -435,14 +496,14 @@ def _view(loaded: _Loaded, selection: Selection, book: dict, selected: list[Even
         grouped[group_key(e)].append(e)
     for e in crossers:
         crossing_groups[group_key(e)].append(e)
-    summary = metrics(selected, selection, book, trust, crossers=crossers, boundary=boundary, quote_of=quote_of, hours=hours)
+    summary = metrics(selected, selection, quotes, trust, crossers=crossers, boundary=boundary, hours=hours)
     groups = [{"group": dict(zip(selection.group_by, key)),  # Without a dimension the one group is the summary.
-               **(metrics(rows, selection, book, trust, crossers=crossing_groups[key], boundary=boundary, quote_of=quote_of)
+               **(metrics(rows, selection, quotes, trust, crossers=crossing_groups[key], boundary=boundary)
                   if selection.group_by else summary)}
               for key, rows in sorted(grouped.items(), key=lambda pair: str(pair[0]))]
     roots = [s for s in loaded.config.get("sources", [])]
     # A price book with no model looked nothing up, so no model is named; unpriced_events still counts.
-    unpriced = unpriced_models(selected, book) if book.get("models") else []
+    unpriced = unpriced_models(selected, quotes) if book.get("models") else []
     metric_limits = boundary or summary["activity"]["agent_hours"] is None or bool(summary["unpriced_events"])
     acknowledgment_entry = None
     if acknowledgments is not None and acknowledgments.entries:
@@ -511,20 +572,18 @@ def run_ranking(store: Store, selection: Selection, price_book: dict | None = No
 
 def _run_ranking(store: Store, selection: Selection, price_book: dict | None, top: int) -> dict:
     loaded = _load(store)
-    book = price_book if price_book is not None else loaded.config.get("prices", {})
+    quotes = _quotes(price_book, loaded.config)
     crossers = []
     selected, omitted, tree_issues = select(loaded.events, selection, None, crossers=crossers)
 
-    def view(group_by):
-        return _view(loaded, replace(selection, group_by=group_by), book, selected, omitted, tree_issues,
-                     revalued=price_book is not None, crossers=crossers)
-
-    by_run = view(("run",))
-    touched: dict = defaultdict(lambda: ([], [], []))  # run -> repos, providers, models
-    for g in view(("run", "repo", "provider", "model"))["groups"]:
-        for values, key in zip(touched[g["group"]["run"]], ("repo", "provider", "model")):
-            if isinstance(g["group"][key], str):
-                values.append(g["group"][key])
+    by_run = _view(loaded, replace(selection, group_by=("run",)), quotes, selected, omitted, tree_issues,
+                   revalued=price_book is not None, crossers=crossers)
+    overlaps = {tuple(x) for x in by_run["coverage"]["aggregate_detail_overlaps"]}
+    touched: dict = defaultdict(lambda: (set(), set(), set()))  # run -> repos, providers, models
+    for e in selected:
+        if (e.provider, e.run, e.model) not in overlaps:
+            for values, name in zip(touched[e.run], (e.repo, e.provider, e.model)):
+                values.add(name)
     per_unit: dict[str, list] = defaultdict(list)  # unit -> [(run group, its estimate entry)]
     for g in by_run["groups"]:
         for entry in g["list_estimates"]:
@@ -551,7 +610,7 @@ def _run_ranking(store: Store, selection: Selection, price_book: dict | None, to
         listed = []
         for rank, (g, entry, low, high) in enumerate(rows[:top], 1):
             run = g["group"]["run"]
-            repos, providers, models = (sorted(set(v)) for v in touched[run])
+            repos, providers, models = map(sorted, touched[run])
             listed.append({"rank": rank, "run": run, "repos": repos, "providers": providers, "models": models,
                            "events": g["events"], "priced_events": entry["priced_events"],
                            "unpriced_events": g["unpriced_events"], "agent_hours": g["activity"]["agent_hours"],
@@ -603,10 +662,10 @@ def context_sizes(store: Store, selection: Selection, price_book: dict | None = 
 
 def _context_sizes(store: Store, selection: Selection, price_book: dict | None, threshold: int) -> dict:
     loaded = _load(store)
-    book = price_book if price_book is not None else loaded.config.get("prices", {})
+    quotes = _quotes(price_book, loaded.config)
     crossers = []
     selected, omitted, tree_issues = select(loaded.events, selection, None, crossers=crossers)
-    view = _view(loaded, replace(selection, group_by=()), book, selected, omitted, tree_issues,
+    view = _view(loaded, replace(selection, group_by=()), quotes, selected, omitted, tree_issues,
                  revalued=price_book is not None, crossers=crossers)
     # A run held back as an aggregate beside its detailed requests is in none of the view's amounts, so in none here; its events, of either time kind, are counted.
     overlaps = {tuple(x) for x in view["coverage"]["aggregate_detail_overlaps"]}
@@ -621,13 +680,10 @@ def _context_sizes(store: Store, selection: Selection, price_book: dict | None, 
     above: dict[str, list[Decimal]] = defaultdict(lambda: [Decimal(0), Decimal(0)])  # Unit -> amounts above the threshold.
     for e in requests:
         sizes[(e.provider, e.model, e.unit)].append(e.tokens.input_total)
-        # Known zero usage costs 0: sized here, and in no unit's estimates, as in metrics.
-        if known_zero_usage(e):
-            continue
-        quote = value(e, book)
-        if quote is None:
-            continue  # An event the book cannot price adds nothing.
-        unit, low, high = quote
+        quote = quotes.of(e)
+        if not isinstance(quote, Quote):
+            continue  # Known zero usage and an event without a price: sized here, and in no unit's estimates.
+        unit, low, high = quote[:3]
         group = amounts[(e.provider, e.model, e.unit)][unit]
         group[0], group[1] = group[0] + low, group[1] + high
         if e.tokens.input_total > threshold:
@@ -669,40 +725,14 @@ def _context_sizes(store: Store, selection: Selection, price_book: dict | None, 
 CATEGORIES = ("fresh_input", "cache_read", "cache_write", "output")
 
 
-def category_costs(event: Event, book: dict) -> tuple[str, Decimal, Decimal, dict[str, Decimal], dict[str, Decimal]] | None:
-    """The unit, value's own minimum and maximum, and the four-category split of the cheapest and of the dearest reading of value; None exactly when value is.
-    Readings come in value's order (per tier, unknown-lifetime writes at the cheaper rate, then the dearer);
-    the first whose total equals the minimum, and the first whose total equals the maximum, are returned."""
-    quote = value(event, book)
-    if quote is None:
-        return None
-    unit, low, high = quote
-    tiers = book["models"][event.model]["tiers"]
-    if event.time_kind != "aggregate":
-        tiers = [p for p in tiers if p.get("min_context", 0) <= event.tokens.input_total <= p.get("max_context", float("inf"))]
+def category_split(event: Event, reading: Reading) -> dict[str, Decimal]:
+    """The four categories of an event's total in one of its readings, each with the division and the factor of the total."""
     t = event.tokens
-    factor = Decimal(2 if event.speed == "fast" else 1) if event.client == "claude_code" else Decimal(1)
-    if event.client == "claude_code" and event.geo == "us":
-        factor *= Decimal("1.1")
-    readings = []
-    for p in tiers:
-        w5, w1 = t.write_5m or 0, t.write_1h or 0
-        unknown = (t.cache_write or 0) - w5 - w1
-        rate5, rate1 = (Decimal(money(p.get(k, p["input"]))) for k in ("write_5m", "write_1h"))
-        base = {"fresh_input": Decimal(t.fresh) * Decimal(money(p["input"])),
-                "cache_read": Decimal(t.cache_read or 0) * Decimal(money(p["read"])),
-                "output": Decimal(t.output_total) * Decimal(money(p["output"]))}
-        known_writes = Decimal(w5) * rate5 + Decimal(w1) * rate1
-        for rate in (min(rate5, rate1), max(rate5, rate1)):
-            raw = {**base, "cache_write": known_writes + Decimal(unknown) * rate}
-            # The total as value forms it: one sum, one division, one factor.
-            total = (sum(Decimal(n) * Decimal(money(r)) for n, r in
-                         ((t.fresh, p["input"]), (t.cache_read or 0, p["read"]), (t.output_total, p["output"]),
-                          (w5, p.get("write_5m", p["input"])), (w1, p.get("write_1h", p["input"]))))
-                     + Decimal(unknown) * rate) / 1000000 * factor
-            readings.append((total, {k: raw[k] / 1000000 * factor for k in CATEGORIES}))
-    return (unit, low, high, next(split for total, split in readings if total == low),
-            next(split for total, split in readings if total == high))
+    w5, w1 = t.write_5m or 0, t.write_1h or 0
+    writes = w5 * reading.write_5m + w1 * reading.write_1h + (t.cache_write - w5 - w1) * reading.unknown
+    factor = service_factor(event)
+    return {name: raw / 1000000 * factor for name, raw in zip(CATEGORIES, (
+        t.fresh * reading.fresh, t.cache_read * reading.read, writes, t.output_total * reading.output))}
 
 
 BREAKDOWN_INTERPRETATION = ("Amounts are list estimates, not invoices.",
@@ -723,21 +753,24 @@ BREAKDOWN_INTERPRETATION = ("Amounts are list estimates, not invoices.",
 def category_breakdown(store: Store, selection: Selection, price_book: dict | None = None) -> dict:
     with store.read_snapshot():
         loaded = _load(store)
-        book = price_book if price_book is not None else loaded.config.get("prices", {})
+        quotes = _quotes(price_book, loaded.config)
         crossers = []
         selected, omitted, tree_issues = select(loaded.events, selection, None, crossers=crossers)
-        view = _view(loaded, replace(selection, group_by=()), book, selected, omitted, tree_issues,
+        view = _view(loaded, replace(selection, group_by=()), quotes, selected, omitted, tree_issues,
                      revalued=price_book is not None, crossers=crossers)
         overlaps = {tuple(x) for x in view["coverage"]["aggregate_detail_overlaps"]}
         # (provider, model) -> unit -> [priced events, known min, known max, tokens by category, at_min by category, at_max by category].
         cells: dict = defaultdict(dict)
         for e in selected:
-            if (e.provider, e.run, e.model) in overlaps or known_zero_usage(e):
+            if (e.provider, e.run, e.model) in overlaps:
                 continue
-            split = category_costs(e, book)
-            if split is None:
+            quote = quotes.of(e)
+            if not isinstance(quote, Quote):
                 continue
-            unit, low, high, at_min, at_max = split
+            unit, low, high = quote[:3]
+            at_min = at_max = category_split(e, quote.cheapest)
+            if quote.dearest is not quote.cheapest:
+                at_max = category_split(e, quote.dearest)
             t = e.tokens
             cell = cells[(e.provider, e.model)].setdefault(
                 unit, [0, Decimal(0), Decimal(0), dict.fromkeys(CATEGORIES, 0), dict.fromkeys(CATEGORIES, Decimal(0)),
@@ -923,14 +956,14 @@ def _series(store: Store, selection: Selection, every: str, tz: str | None, pric
     windows = period_windows(kind, step, zone, selection.since, selection.until)
     loaded = _load(store)
     dispositions, matched = match_acknowledgments(acknowledgments, loaded) if acknowledgments is not None else ([], set())
-    book = price_book if price_book is not None else loaded.config.get("prices", {})
+    quotes = _quotes(price_book, loaded.config)
     assignment = selection.labels.assign(loaded.events) if selection.labels is not None else None
     in_window = _Windows(loaded, selection, assignment)
     overlapping, crossing = set(), set()
 
     def period_view(start: float, end: float, crossers: list) -> dict:
         events, omitted = in_window.events(start, end, crossers=crossers)
-        return _view(loaded, replace(selection, since=start, until=end), book, events, omitted, in_window.tree_issues,
+        return _view(loaded, replace(selection, since=start, until=end), quotes, events, omitted, in_window.tree_issues,
                      revalued=price_book is not None, assignment=assignment, crossers=crossers,
                      acknowledgments=acknowledgments, dispositions=dispositions, matched=matched)
 
@@ -972,7 +1005,8 @@ def compare_periods(store: Store, before: Selection, after: Selection, price_boo
 def _compare_periods(store: Store, before: Selection, after: Selection, price_book: dict | None = None) -> dict:
     if (before.activity, before.bucket_seconds) != (after.activity, after.bucket_seconds):
         raise ValueError("Comparison activity definitions must match")
-    left, right = report(store, before, price_book), report(store, after, price_book)
+    quotes = _quotes(price_book, store.config())
+    left, right = (_report(store, side, price_book, quotes=quotes) for side in (before, after))
     changes = {}
     for key in ("input_tokens_per_agent_hour", "output_tokens_per_agent_hour"):
         a, b = left["summary"][key], right["summary"][key]

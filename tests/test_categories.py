@@ -9,8 +9,8 @@ import unittest
 
 from workflow_auditor.cli import main
 from workflow_auditor.model import MISMATCH, Event, Tokens, timestamp
-from workflow_auditor.query import (BREAKDOWN_INTERPRETATION, CATEGORIES, Selection, category_breakdown, category_costs,
-                                    known_zero_usage, report, value)
+from workflow_auditor.query import (BREAKDOWN_INTERPRETATION, CATEGORIES, Selection, category_breakdown, category_split,
+                                    known_zero_usage, price, report, value)
 from workflow_auditor.store import Store
 
 START = timestamp('2026-10-20T10:00:00Z')
@@ -31,6 +31,12 @@ BOOK = {'as_of': '2026-10-22', 'source': 'synthetic test rates, not a provider p
 M = 10 ** 6
 AGGREGATE = dict(time_kind='aggregate', at=None, start=START, end=START + 3600,
                  activity_start=None, activity_end=None, activity_basis=None)
+
+
+def category_costs(e, book):
+    """The quote, then the split of its cheapest and of its dearest reading."""
+    quote = price(e, book, {})
+    return None if isinstance(quote, str) else (*quote[:3], category_split(e, quote.cheapest), category_split(e, quote.dearest))
 
 
 def event(key, model='flat', tokens=None, provider='test', **kw):
