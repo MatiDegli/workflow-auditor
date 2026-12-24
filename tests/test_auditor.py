@@ -822,6 +822,55 @@ class DatabasePathTests(unittest.TestCase):
                 self.assertEqual(self.cli('ingest','--config',self.config,'--db',path)[0],2)
                 self.assertEqual(self.state(path),before)
 
+    def test_a_creation_that_stops_at_any_statement_leaves_a_database_the_next_run_takes(self):
+        """Fault: a kill, Ctrl-C or full disk while the database is made leaves a file every later run refuses."""
+        # In a process of its own: at statement n it dies, or has SQLite interrupt the statement.
+        script = """if 1:
+            import os, sqlite3, sys
+            from workflow_auditor.store import Store
+            path, stop, how, seen, connect = sys.argv[1], int(sys.argv[2]), sys.argv[3], [], sqlite3.connect
+            def traced(*args, **kwargs):
+                db = connect(*args, **kwargs)
+                def trace(statement):
+                    seen.append(statement)
+                    if len(seen) == stop:
+                        os._exit(9) if how == 'die' else db.interrupt()
+                db.set_trace_callback(trace)
+                return db
+            sqlite3.connect = traced
+            try:
+                Store(path).close()
+            except ValueError:
+                sys.exit(9)
+        """
+        for how in ('die', 'interrupt'):
+            stopped = 0
+            for stop in range(1, 20):
+                db = self.root / f'{how}-{stop}.sqlite'
+                done = subprocess.run([sys.executable, '-c', script, str(db), str(stop), how],
+                                      cwd=Path(__file__).parents[1], capture_output=True, text=True)
+                if done.returncode == 0:
+                    break
+                with self.subTest(how=how, statement=stop):
+                    self.assertEqual(done.returncode, 9, done.stderr)
+                    self.assertEqual(self.cli('ingest', '--config', self.config, '--db', db)[0], 0)
+                    self.assertEqual(self.cli('report', '--db', db)[0], 0)
+                stopped += 1
+            self.assertGreaterEqual(stopped, 6, how)
+
+    def test_only_a_writer_takes_an_empty_file_and_only_if_it_holds_nothing(self):
+        """Fault: a reader adopts an empty file, or a writer one that holds only a view."""
+        empty = self.root / 'empty.sqlite'
+        empty.touch()
+        self.assertIn('Not a workflow-auditor database', self.cli('report', '--db', empty)[1])
+        self.assertEqual(empty.read_bytes(), b'')
+        view = self.root / 'view.sqlite'
+        with closing(sqlite3.connect(view)) as db, db:
+            db.execute('CREATE VIEW v AS SELECT 1')
+        self.assertEqual(self.cli('ingest', '--config', self.config, '--db', view)[0], 2)
+        self.assertEqual(self.state(view), ['v'])
+        self.assertEqual(self.cli('ingest', '--config', self.config, '--db', empty)[0], 0)
+
     def test_empty_selection_and_unwritable_database_are_worded_plainly(self):
         db=self.root/'ok.sqlite'
         self.assertEqual(self.cli('ingest','--config',self.config,'--db',db)[0],0)

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from datetime import datetime, timezone
 from decimal import Decimal
 from pathlib import Path
 import argparse
@@ -12,10 +13,11 @@ import sqlite3
 import sys
 
 from .adapters import ingest, local_path, validate_config
-from . import __url__, __version__, folder
+from . import __url__, __version__, folder, progress
 from .acknowledgments import parse_acknowledgments
 from .labels import read_labels
 from .model import timestamp
+from .overview import may_hold_logs, missing_line, not_read, not_registered, one_at_a_time, say, started_as, week
 from .present import acknowledged_count, text_compare, text_report, text_series, unknown_usage, zstd_note
 from .status_words import explain, report_pointer, series_status
 from .query import UNPRICED_REASONS, Selection, category_breakdown, compare_periods, context_sizes, report, run_ranking, series
@@ -26,6 +28,8 @@ from .visual_page import check_output, document, write
 UNPRICED_WORDS = {"model_not_in_price_book": "not in the price book", "missing_counter": "missing counter",
                   "speed_geo_mismatch": "speed or geo mismatch", "no_matching_tier": "no matching tier"}
 DB_HELP = "Default: history.sqlite of the tool's folder, ~/.workflow-auditor"
+# What a command reports as one JSON line with exit 2.
+FAILURES = (ValueError, OSError, TypeError, KeyError, sqlite3.OperationalError)
 
 
 def load(path: Path) -> dict:
@@ -387,29 +391,40 @@ def resolve_price_book(value: str, path: Path) -> Path:
                      "to use the one shipped with this tool")
 
 
-def initial_config() -> tuple[dict, list[str], list[str]]:
-    """Sources for the usual folders, the configuration and what was not found."""
-    candidates = (("claude", "CLAUDE_CONFIG_DIR", "projects"), ("codex", "CODEX_HOME", "sessions"))
-    defaults, sources, registered, not_found = [], [], [], []
-    for name, env, leaf in candidates:
+def usual_folders() -> list[tuple[str, str, str]]:
+    """Kind, default folder and folder in force of the clients whose logs have a usual place."""
+    found = []
+    for name, env, leaf in (("claude", "CLAUDE_CONFIG_DIR", "projects"), ("codex", "CODEX_HOME", "sessions")):
         default = f"~/.{name}/{leaf}"
-        defaults.append({"name": name, "kind": name, "roots": [default]})
         home = os.environ.get(env, "")
         root = str(Path(home) / leaf) if home else default
         if home and not root.startswith("~") and not os.path.isabs(root):
             root = os.path.abspath(root)
+        found.append((name, default, root))
+    return found
+
+
+def initial_config(keep=None) -> tuple[dict, list[str], list[str]]:
+    """Sources for the usual folders, the configuration and what was not found. `keep(kind, root)`, when
+    given, says which of the folders there are to register."""
+    defaults, sources, registered, not_found, empty = [], [], [], [], []
+    for name, default, root in usual_folders():
+        defaults.append({"name": name, "kind": name, "roots": [default]})
         try:
             found = local_path(root).is_dir()
         except OSError:
             # An unreadable parent makes is_dir raise; the folder counts as absent, not fatal.
             found = False
-        if found:
+        if found and keep is not None and not keep(name, root):
+            empty.append(root)
+        elif found:
             registered.append(root)
             sources.append({"name": name, "kind": name, "roots": [root]})
         else:
             not_found.append(root)
     notes = (f"Found: {', '.join(registered) or 'no usual folder'}. "
              f"Not found: {', '.join(not_found) or 'none'}. "
+             f"{'With no log yet, not registered: ' + ', '.join(empty) + '. ' if empty else ''}"
              f"{'The default folders are registered anyway. ' if not registered else ''}"
              "Add explicit Windows roots and GLM report/router sources. Unclassified roles stay unknown.")
     config = {"sources": sources or defaults, "repo_aliases": {}, "agent_roles": {}, "type_roles": {},
@@ -439,10 +454,109 @@ def name_database(path: Path | None) -> None:
         print(f"Database: {path}", file=sys.stderr)
 
 
+def ingest_config(path: Path) -> dict:
+    """The configuration of an ingest, checked, with its price book read."""
+    config = load(path)
+    book = config.get("price_book")
+    if book:
+        written = Path(os.path.expanduser(book))  # Without a home, "~" stays as written.
+        config["prices"] = load(resolve_price_book(book, written if written.is_absolute() else path.parent / written))
+    validate_config(config)
+    return config
+
+
+def import_logs(db: Path, config: dict) -> dict:
+    store = Store(db)
+    try:
+        with progress.on_terminal(config["sources"]) as shown:
+            return ingest(store, config, shown)
+    finally:
+        store.close()
+
+
+def as_text(command: str, result: dict, terminal: bool, output: Path | None, **extra) -> str:
+    color = terminal and not os.environ.get("NO_COLOR") and os.environ.get("TERM") != "dumb"
+    unicode = bool(output) or (sys.stdout.encoding or "").lower().replace("-", "").replace("_", "") == "utf8"
+    render = {"report": text_report, "series": text_series, "compare": text_compare}[command]
+    return render(result, shutil.get_terminal_size(fallback=(100, 24)).columns, color, unicode, **extra)
+
+
+def error_line(exc: Exception) -> str:
+    return json.dumps({"error": type(exc).__name__, "message": str(exc)})
+
+
+def config_text(config: dict) -> str:
+    return json.dumps(config, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
+
+
+def overview() -> int:
+    """The command without arguments: make the sources if there are none, ingest them, and print the last
+    7 days."""
+    command, sources, db = started_as(), folder.sources_file(), folder.database()
+    first = not os.path.lexists(sources)
+    hidden = not_read(usual_folders())
+    if hidden:
+        say(f"Not read, no permission or not reachable: {', '.join(hidden)}.")
+    if first:
+        config, registered, _ = initial_config(keep=may_hold_logs)
+        if not registered:
+            say(f"No Claude Code or Codex log found in {' or '.join(root for *_, root in usual_folders())}. "
+                f"To read logs kept elsewhere, run `{command} init-config`, then edit {sources}.")
+            return 1
+    folder.make()
+    with one_at_a_time(folder.folder()):
+        if first and not os.path.lexists(sources):  # Another run may have made it while this one waited.
+            write_new(sources, config_text(config))
+            say(f"First run: wrote {sources}, which reads {' and '.join(registered)}. "
+                "All the history is read, so this can take long.")
+        config = ingest_config(folder.present(sources, "sources", "init-config"))
+        failed = False
+        try:
+            import_logs(db, config)
+        except FAILURES as exc:
+            if not db.is_file():
+                raise
+            say(error_line(exc))
+            failed = True
+        missing = not_registered(config["sources"], usual_folders())
+        if missing:
+            say(missing_line(sources, missing))
+        store = Store(db, readonly=True)
+        if failed:
+            say("This ingest failed; the report shows what the database already holds.")
+        since, until = week(datetime.now(timezone.utc))
+        try:
+            result = report(store, Selection(since, until))
+        finally:
+            store.close()
+    # On the page too: the status knows neither, and a page kept in a file has no stderr beside it.
+    notice = (["This run's ingest failed: these figures may be incomplete or from an earlier one."] if failed else []) + (
+        [f"Not read, in whole or in part, so some use may be missing here: {', '.join(hidden)}."] if hidden else [])
+    page = as_text("report", result, sys.stdout.isatty(), None, notice=" ".join(notice))
+    # `--format json` alone is a usage error here: name the command that gives these figures.
+    window = " ".join(f"{option} {datetime.fromtimestamp(value, timezone.utc):%Y-%m-%dT%H:%M:%SZ}"
+                      for option, value in (("--since", since), ("--until", until)))
+    page = page.removesuffix("--format json\n") + f"{command} report {window} --format json\n"
+    if not result["summary"]["events"]:
+        page += f"\nNo events in these 7 days. For all the history: {command} report\n"
+    page += (f"\nData: {folder.folder()}\n"
+             f"Visual page: {command} html --output workflow-auditor.html\n"
+             f"All history, by model: {command} report --group-by repo,model\n")
+    encoding = sys.stdout.encoding or "utf-8"  # A folder's name may not fit the locale's.
+    page = page.encode(encoding, "backslashreplace").decode(encoding)
+    try:
+        sys.stdout.write(page)
+        sys.stdout.flush()
+    except BrokenPipeError:  # The reader had enough, as `head` does; nothing is left to flush at exit.
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Offline multi-provider workflow accounting. No provider calls.")
+    parser = argparse.ArgumentParser(description="Offline multi-provider workflow accounting. No provider calls. "
+                                     "Without a command: import the logs and print the last 7 days.")
     parser.add_argument("--version", action="version", version=f"workflow-auditor {__version__} {__url__}")
-    commands = parser.add_subparsers(dest="command", required=True)
+    commands = parser.add_subparsers(dest="command")  # Without one: overview().
     imp = commands.add_parser("ingest", help="Import registered local sources as accounting metadata")
     imp.add_argument("--config", type=Path, help="Give it with --db, or neither: sources.json of the tool's folder")
     imp.add_argument("--db", type=Path, help="Give it with --config, or neither: history.sqlite of the tool's folder")
@@ -494,12 +608,14 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     store, default_db = None, None
     try:
-        if args.command == "init-config":
+        if args.command is None:
+            return overview()
+        elif args.command == "init-config":
             target = args.output or folder.sources_file()
             if args.output and target.exists():
                 raise ValueError("Configuration already exists")
             config, registered, not_found = initial_config()
-            text = json.dumps(config, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
+            text = config_text(config)
             if args.output:
                 target.write_text(text, encoding="utf-8")
             else:
@@ -515,14 +631,7 @@ def main(argv: list[str] | None = None) -> int:
             if db is None:
                 config_path = folder.present(folder.sources_file(), "sources", "init-config")
                 db = folder.database()
-            config = load(config_path)
-            book = config.get("price_book")
-            if book:
-                path = Path(os.path.expanduser(book))  # Without a home, "~" stays as written.
-                config["prices"] = load(resolve_price_book(book, path if path.is_absolute() else config_path.parent / path))
-            validate_config(config)
-            store = Store(db)
-            result = ingest(store, config)
+            result = import_logs(db, ingest_config(config_path))
         else:
             db = args.db
             if db is None:
@@ -572,10 +681,7 @@ def main(argv: list[str] | None = None) -> int:
         if fmt == "auto":
             fmt = "text" if terminal else "json"
         if fmt == "text":
-            color = terminal and not os.environ.get("NO_COLOR") and os.environ.get("TERM") != "dumb"
-            unicode = bool(output) or (sys.stdout.encoding or "").lower().replace("-", "").replace("_", "") == "utf8"
-            render = {"report": text_report, "series": text_series, "compare": text_compare}[args.command]
-            text = render(result, shutil.get_terminal_size(fallback=(100, 24)).columns, color, unicode)
+            text = as_text(args.command, result, terminal, output)
         else:
             text = markdown(result, given_options(args)) if fmt == "markdown" else json.dumps(result, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
         if output:
@@ -584,9 +690,14 @@ def main(argv: list[str] | None = None) -> int:
             sys.stdout.write(text)
         name_database(default_db)  # Last: after an error, the error is the only thing on stderr.
         return 0
-    except (ValueError, OSError, TypeError, KeyError, sqlite3.OperationalError) as exc:
-        print(json.dumps({"error": type(exc).__name__, "message": str(exc)}), file=sys.stderr)
+    except FAILURES as exc:
+        print(error_line(exc), file=sys.stderr)
         return 2
+    except KeyboardInterrupt:
+        if args.command not in (None, "ingest"):
+            raise
+        say("Interrupted: the files already imported are kept; run it again to finish.")
+        return 130
     finally:
         if store:
             store.close()

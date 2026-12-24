@@ -1,3 +1,4 @@
+from itertools import count
 from datetime import datetime, timezone
 from pathlib import Path
 import json
@@ -113,7 +114,7 @@ class CodexCopyTests(unittest.TestCase):
         """Fault: skipping against the keys read so far depends on which source is read first."""
         self.rollout("parent", "p", [1000, 2000])
         parent_id = identifier("parent", str(self.base / "parent" / "r.jsonl"))
-        name = next(n for n in (f"fork{i}" for i in range(1000))
+        name = next(n for n in (f"fork{i}" for i in count())
                     if identifier(n, str(self.base / n / "r.jsonl")) < parent_id)
         self.rollout(name, "f", [1000, 2000, 2500], forked="p")
         self.sources.reverse()

@@ -309,7 +309,7 @@ def report_table(result, width=100, color=False, unicode=True):
     return out
 
 
-def text_report(result, width=100, color=False, unicode=True):
+def text_report(result, width=100, color=False, unicode=True, notice=""):
     cov, sel = result["coverage"], result["selection"]
     partial = result["status"] == "partial"
     names = short_names({g["group"]["repo"] for g in result["groups"] if "repo" in g["group"]} | set(sel["repos"]))
@@ -325,6 +325,7 @@ def text_report(result, width=100, color=False, unicode=True):
     filters += ["including descendants"] if sel.get("include_descendants") else []
     block("Filters", "; ".join(filters))
     block("Status", status_text(result["status"]), "1;31" if partial else "33" if result["status"] != "ready" else "1;32")
+    block("", notice, "1;31")
     explanation_blocks(result, block)
     acknowledged = acknowledged_count(cov)
     if acknowledged:

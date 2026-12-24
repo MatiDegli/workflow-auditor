@@ -78,6 +78,35 @@ it they are left out and the report is `partial`. Linux, WSL and macOS; macOS is
 Windows is not supported. After you delete or update a checkout, a `build/` folder left by an
 earlier installation can carry old files: delete it before installing again.
 
+## One command
+
+```bash
+workflow-auditor    # or, from a checkout: python3 audit.py
+```
+
+It imports your Claude Code and Codex logs into `~/.workflow-auditor` and prints the last 7 days, in
+UTC days with today included, by repository, provider and role. An invented example:
+
+```text
+Window      Thu Dec 17 2026 00:00 UTC → Thu Dec 24 2026 00:00 UTC
+Status      ready
+
+Repository   Provider   Role      Events  Agent-h   Input  Output   List USD   List credits
+example-app  anthropic  lead          12      2.0    1.9M   14.4K  1.22–1.51              —
+example-app  anthropic  reviewer       6      1.0  960.0K    7.2K  0.31–0.38              —
+example-app  openai     lead           6      1.0  240.0K    5.4K          —          19.20
+...
+Data: /home/you/.workflow-auditor
+Visual page: workflow-auditor html --output workflow-auditor.html
+All history, by model: workflow-auditor report --group-by repo,model
+```
+
+**The first run reads all your history, so it can take long, and for now each later run reads it all
+again.** On a terminal, stderr shows how many files are done. Ctrl-C keeps the files already imported;
+the report stays `partial` until a run finishes. The first run says on stderr which log folders it
+registered; a usual folder with no log in it is left out, and a later run says when one has logs that
+are not registered. With no log in either folder it exits 1 and creates nothing.
+
 ## Quick start with the synthetic example
 
 `examples/history/` holds a small synthetic history: a Claude Code session with one reviewer
@@ -208,6 +237,9 @@ cannot price are left out; unpriced events are counted. `complete` is true when 
 amounts are known amounts only.
 
 ## Importing your own logs
+
+`workflow-auditor` alone does the first of these when there are no sources yet, then the other two for
+the last 7 days. Run them apart to edit the sources before importing, or to choose what to report:
 
 ```bash
 python3 audit.py init-config

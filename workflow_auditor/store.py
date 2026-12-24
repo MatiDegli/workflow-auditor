@@ -32,11 +32,13 @@ class Store:
             raise ValueError(f"Cannot open database: {path}") from exc
         try:
             if existing:
-                tables = {r[0] for r in self.db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+                objects = self.db.execute("SELECT type, name FROM sqlite_master").fetchall()
+                tables = {name for kind, name in objects if kind == "table"}
                 version = self.db.execute("SELECT value FROM metadata WHERE key='schema_version'").fetchone() if TABLES <= tables else None
-                if version is None:
+                # A writer takes a file that holds nothing: a creation that never committed leaves one.
+                if version is None and (objects or readonly):
                     raise ValueError(f"Not a workflow-auditor database: {path}")
-                if version[0] not in ("1", "2"):  # 2: some row holds Codex copy keys.
+                if version is not None and version[0] not in ("1", "2"):  # 2: some row holds Codex copy keys.
                     if str(version[0]).isdecimal() and int(version[0]) > 2:
                         raise ValueError(f"A newer version of workflow-auditor wrote this database (schema "
                                          f"{version[0]}): upgrade to read it: {path}")
@@ -54,13 +56,15 @@ class Store:
         except sqlite3.DatabaseError as exc:
             self.db.close()
             raise ValueError(f"Not an SQLite database: {path}") from exc
-        except ValueError:
+        except BaseException:  # Ctrl-C too: closing rolls an unfinished creation back.
             self.db.close()
             raise
 
     def _initialize(self) -> None:
         self.db.execute("PRAGMA foreign_keys=ON")
+        # One transaction: the database is made whole or not at all.
         self.db.executescript("""
+        BEGIN IMMEDIATE;
         CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS sources (
           id TEXT PRIMARY KEY, registration TEXT NOT NULL, path TEXT NOT NULL,
@@ -70,9 +74,9 @@ class Store:
           event_key TEXT NOT NULL, payload TEXT NOT NULL,
           PRIMARY KEY(source_id,event_key));
         CREATE INDEX IF NOT EXISTS event_lookup ON observations(event_key);
+        INSERT OR IGNORE INTO metadata VALUES ('schema_version','1');
+        COMMIT;
         """)
-        self.db.execute("INSERT OR IGNORE INTO metadata VALUES ('schema_version','1')")
-        self.db.commit()
 
     def close(self) -> None:
         self.db.close()

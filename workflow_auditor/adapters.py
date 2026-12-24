@@ -601,7 +601,8 @@ def validate_config(config: dict) -> None:
             raise ValueError("Pattern must be a usable relative glob")
 
 
-def ingest(store: Store, config: dict) -> dict:
+def ingest(store: Store, config: dict, progress=None) -> dict:
+    """`progress(source, paths)`, when given, yields those paths in order and counts them."""
     validate_config(config)
     store.put_config(config, {"state": "running", "registered_sources": len(config["sources"])})
     imported, failed, unread_files = 0, 0, 0
@@ -634,7 +635,7 @@ def ingest(store: Store, config: dict) -> dict:
             code = "registered_root_missing" if root["health"] == "missing" else "registered_root_unreadable"
             store.failed_source(missing_id, source["name"], path, code, primary)
             failed += 1
-        for path in paths:
+        for path in paths if progress is None else progress(source, paths):
             source_id = identifier(source["name"], str(path))
             seen.add(source_id)
             try:
