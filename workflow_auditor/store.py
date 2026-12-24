@@ -3,13 +3,16 @@ from __future__ import annotations
 from collections import Counter, defaultdict
 from contextlib import contextmanager
 from pathlib import Path
+from typing import Callable
 import json
 import sqlite3
+import time
 
 from .model import INFORMATIONAL, Event, reconcile
 
 
 TABLES = {"metadata", "sources", "observations"}
+GROUP_SECONDS, GROUP_ROWS = 1.0, 20_000  # Of files read and not yet stored, inside grouped().
 
 
 class Store:
@@ -19,6 +22,7 @@ class Store:
         self._snapshot_active = False
         self._snapshot_events = None
         self._widened: dict[str, list[dict]] = {}  # By source, its issues as events() widened them.
+        self._group: list | None = None  # Inside grouped(), the writes that wait for flush().
         self.codex_history: dict = {"issues": [], "coverage": {}}  # Filled by events().
         path = Path(path)
         existing = path.exists()
@@ -121,6 +125,58 @@ class Store:
         row = self.db.execute("SELECT value FROM metadata WHERE key='import_state'").fetchone()
         return json.loads(row[0]) if row else {"state": "unverified"}
 
+    @contextmanager
+    def grouped(self):
+        """Inside, replace_source() and failed_source() keep their writes in memory until flush(), so that
+        many files share one commit: do not read back what they store. What is left is stored on the way
+        out, after Ctrl-C or an error too, unless SQLite just refused; if that fails, the first error
+        stays, with a note."""
+        self._group, self._rows, self._since = [], 0, time.monotonic()
+        try:
+            yield
+            self.flush()
+        except sqlite3.Error:
+            raise
+        except BaseException as stopped:
+            try:
+                self.flush()
+            except Exception as exc:
+                stopped.add_note(f"The files read last could not be stored: {exc}")
+            raise
+        finally:
+            self._group = None
+
+    def flush(self, due: bool = False) -> None:
+        """Store the group in one transaction, in order; with `due`, only once it is old or large enough."""
+        if due and self._rows < GROUP_ROWS and time.monotonic() - self._since < GROUP_SECONDS:
+            return
+        if self._group:
+            written = False
+            try:
+                self.db.execute("BEGIN IMMEDIATE")
+                for write in self._group:
+                    write()
+                written = True
+                self.db.commit()
+            except BaseException as exc:
+                if self.db.in_transaction:
+                    self.db.rollback()
+                elif written and not isinstance(exc, sqlite3.Error):
+                    self._group = []  # Ctrl-C while the commit went through: not to be stored twice.
+                raise
+        self._group, self._rows, self._since = [], 0, time.monotonic()
+
+    def _store(self, rows: int, write: Callable[[], None], *texts: str) -> None:
+        """Everything about one file: written now in its own transaction, or with its group."""
+        for text in texts:
+            text.encode()  # SQLite refuses a lone surrogate: found here, it is this file's error alone.
+        if self._group is None:
+            with self.db:
+                write()
+        else:
+            self._group.append(write)
+            self._rows += rows
+
     def replace_source(self, source_id: str, registration: str, path: str, digest: str,
                        events: list[Event], detail: dict, primary: bool = True) -> None:
         # Replacement and all its observations commit atomically. No raw text is stored.
@@ -147,12 +203,15 @@ class Store:
             source = next(s for s in config["sources"] if s["name"] == registration)
             detail["provenance_valid"], detail["provenance_reason"] = receipt_matches(
                 {**detail, "sha256": digest}, source, config)
-        with self.db:
-            self.db.execute("INSERT OR REPLACE INTO sources VALUES (?,?,?,?,?,?)",
-                            (source_id, registration, path, digest, "imported", json.dumps(detail)))
+        row = (source_id, registration, path, digest, "imported", json.dumps(detail))
+        codex_copies = any(e.origin_keys or e.base_keys for e in events)
+
+        def write() -> None:
+            self.db.execute("INSERT OR REPLACE INTO sources VALUES (?,?,?,?,?,?)", row)
             self.db.executemany("INSERT INTO observations VALUES (?,?,?)", observations)
-            if any(e.origin_keys or e.base_keys for e in events):
+            if codex_copies:
                 self.db.execute("UPDATE metadata SET value='2' WHERE key='schema_version'")
+        self._store(1 + len(observations), write, registration, path, *(key for _, key, _ in observations))
 
     def replay_receipts(self, source: dict, config: dict) -> None:
         from .retention import receipt_matches
@@ -168,7 +227,10 @@ class Store:
     def failed_source(self, source_id: str, registration: str, path: str, code: str, primary: bool | None = None) -> None:
         # Keep the previous receipt and observations; explicitly mark them stale. The accounting role
         # comes from the registration when known, else from the previous receipt.
-        with self.db:
+        judged = bool(path) and code.startswith("source_import_failed:")
+        config = self.config() if judged else {}  # Now: another ingest may put its own before the group is stored.
+
+        def write() -> None:  # Reads the previous row in the transaction that replaces it.
             row = self.db.execute("SELECT detail,status,sha256 FROM sources WHERE id=?", (source_id,)).fetchone()
             detail = json.loads(row[0]) if row else {}
             status = "retired" if row and row[1] == "retired" and row[2] is not None else "unavailable"
@@ -178,12 +240,13 @@ class Store:
                 issues.append({"code": code})
             if primary is not None:
                 detail["primary"] = primary
-            if path and (not row or row[2] is None) and code.startswith("source_import_failed:"):
+            if judged and (not row or row[2] is None):
                 from .retention import membership_settings
-                source = next(s for s in self.config()["sources"] if s["name"] == registration)
+                source = next(s for s in config["sources"] if s["name"] == registration)
                 detail["membership_settings"] = membership_settings(source)
             self.db.execute("INSERT INTO sources VALUES (?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET status=excluded.status,detail=excluded.detail",
                             (source_id, registration, path, None, status, json.dumps(detail)))
+        self._store(1, write, registration, path)
 
     def sources(self, include_retired: bool = False, widened: bool = False) -> list[dict]:
         # widened: with the windows the last events() widened. A report asks for them; what is stored never has them.
@@ -218,14 +281,14 @@ class Store:
 
     def finish_registration(self, source: dict, seen: set[str], primary: bool, roots: list[dict], failed_imports: set[str] = frozenset()) -> None:
         from .retention import lexical, membership, exclusion_proven, snapshot_problem, captured_file, parent_directory_present
+        changes = []  # One transaction, at the end: no row's decision reads another's.
         for row in self.sources(include_retired=True):
             if row["registration"] != source["name"] or row["id"] in seen:
                 continue
             sid, path, status = row["id"], row["path"], row["status"]
             if source["kind"] == "codex" and path.endswith(".jsonl.zst"):
                 # An earlier version's import of raw compressed bytes; the logical path replaces it.
-                with self.db:
-                    self.db.execute("UPDATE sources SET status='retired' WHERE id=?", (sid,))
+                changes.append(("UPDATE sources SET status='retired' WHERE id=?", (sid,)))
                 continue
             detail = {k: v for k, v in row.items() if k not in ("id", "registration", "path", "sha256", "status")}
             if row["sha256"] is None:
@@ -259,8 +322,7 @@ class Store:
                         refused = "invalid_receipt" if not detail.get("provenance_valid") else "count_mismatch" if count != detail.get("observations") else None
                         if refused:
                             detail["membership_exclusion"].update(reason="selected" if matched else "membership_unverifiable", restore_refused=refused)
-                            with self.db:
-                                self.db.execute("UPDATE sources SET detail=? WHERE id=?", (json.dumps(detail), sid))
+                            changes.append(("UPDATE sources SET detail=? WHERE id=?", (json.dumps(detail), sid)))
                             continue
                         detail.pop("membership_exclusion")
                     if matched:
@@ -295,8 +357,10 @@ class Store:
                         status = "rotated"
                         detail["retention"] = {"reason": code}
                         detail["collection_issues"] = []
-            with self.db:
-                self.db.execute("UPDATE sources SET status=?,detail=? WHERE id=?", (status, json.dumps(detail), sid))
+            changes.append(("UPDATE sources SET status=?,detail=? WHERE id=?", (status, json.dumps(detail), sid)))
+        with self.db:
+            for change in changes:
+                self.db.execute(*change)
 
     def _paths(self, key: str, paths: dict[str, str]) -> list[str]:
         # The primary source files of one response, stored under event_key "key" or "key:run".

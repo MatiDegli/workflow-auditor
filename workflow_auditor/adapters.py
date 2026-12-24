@@ -2,9 +2,10 @@ from __future__ import annotations
 
 from bisect import bisect_left, bisect_right
 from dataclasses import dataclass, field
+from functools import cache
 from itertools import chain
 from pathlib import Path
-from typing import Iterator
+from typing import Callable, Iterator
 import hashlib
 import json
 import re
@@ -58,7 +59,8 @@ def local_path(value: str) -> Path:
         raise ValueError(f"There is no home folder for {value}: write the whole path") from None
 
 
-def repo_name(cwd: str | None, source: dict, config: dict, fallback: str | None = None) -> str:
+def repo_name(cwd: str | None, source: dict, config: dict, fallback: str | None = None,
+              folder: Callable[[str], str] | None = None) -> str:
     if source.get("repo"):
         return source["repo"]
     if cwd:
@@ -68,7 +70,10 @@ def repo_name(cwd: str | None, source: dict, config: dict, fallback: str | None 
             prefix = path_key(path)
             if key == prefix or key.startswith(prefix + "/"):
                 return repo
-    return repo_fallback(cwd) if fallback is None else fallback
+    if fallback is not None:
+        return fallback
+    # A truthy cwd is a str by now; an empty one of another type could not be looked up in a cache.
+    return (folder or repo_fallback)(cwd) if cwd else "unattributed"
 
 
 def repo_fallback(cwd: str | None) -> str:
@@ -129,8 +134,8 @@ def replay_attribution(inputs: dict, source: dict, config: dict) -> dict:
 
 
 class Attribution:
-    def __init__(self, source: dict, config: dict):
-        self.source, self.config, self.pairs = source, config, {}
+    def __init__(self, source: dict, config: dict, folder: Callable[[str | None], str]):
+        self.source, self.config, self.folder, self.pairs = source, config, folder, {}
         self.replayable = True
 
     def of(self, *, event=None, cwd=None, model="unknown", recorded=None, native=None,
@@ -146,7 +151,7 @@ class Attribution:
             if not input_shape(inputs):
                 self.replayable = False
                 return
-            inputs["fallback"] = repo_fallback(inputs["cwd"])
+            inputs["fallback"] = self.folder(inputs["cwd"])
             result = ({**{k: getattr(event, k) for k in
                        ("repo", "provider", "provider_basis", "agent", "role", "role_basis")}, "included": True}
                       if event is not None else replay_attribution(inputs, self.source, self.config))
@@ -303,9 +308,10 @@ def read_jsonl(path: Path, issues: list[dict], digest: object, codex: bool = Fal
                 issues.append({"code": "invalid_json", "line": line})
 
 
-def parse(path: Path, source: dict, config: dict) -> Parsed:
-    kind = source["kind"]
-    attribution = Attribution(source, config)
+def parse(path: Path, source: dict, config: dict, folder: Callable[[str | None], str] | None = None) -> Parsed:
+    """`folder` answers for repo_fallback(); an ingest gives one that looks at each working folder once."""
+    kind, folder = source["kind"], folder or repo_fallback
+    attribution = Attribution(source, config, folder)
     def finish(events, issues, digest, lines):
         receipt = capture(source, digest, list(attribution.pairs.values()), attribution.replayable)
         return Parsed(events, issues, digest, lines, receipt, codex_copy)
@@ -350,7 +356,7 @@ def parse(path: Path, source: dict, config: dict) -> Parsed:
         role, role_basis = role_name(None, None, False, source, config)
         attribution.of(cwd=row.get("worktree"), model=model)
         events.append(Event(identifier("glm_report", sid, row.get("started_utc")), "claude_code", prov, basis,
-                            model, repo_name(row.get("worktree"), source, config), sid, None, None, role, role_basis,
+                            model, repo_name(row.get("worktree"), source, config, folder=folder), sid, None, None, role, role_basis,
                             claude_tokens(row["usage"]), "aggregate", start=start, end=end,
                             cli_usd=money(row.get("total_cost_usd")), unit="attempt_total"))
         return finish(events, issues, digest.hexdigest(), 1)
@@ -397,7 +403,7 @@ def parse(path: Path, source: dict, config: dict) -> Parsed:
                 if settings.get("parentAgentId"):
                     parent = f"claude:{sid}:{settings['parentAgentId']}"
                 events.append(Event(key, "claude_code", prov, basis, model,
-                                    repo_name(row.get("cwd"), source, config), sid, agent, parent, role, role_basis,
+                                    repo_name(row.get("cwd"), source, config, folder=folder), sid, agent, parent, role, role_basis,
                                     claude_tokens(usage), "point", at=timestamp(row.get("timestamp")),
                                     speed=service_option(usage.get("speed"), "standard"),
                                     geo=service_option(usage.get("inference_geo"), "global")))
@@ -466,7 +472,7 @@ def parse(path: Path, source: dict, config: dict) -> Parsed:
                     delta = info["last_token_usage"]
                     base_keys = counter_keys(sid, base) + (counter_keys(forked, base) if forked else ())
                 events.append(Event(identifier("codex_counter", sid, vector), "codex", prov, basis, model,
-                                    repo_name(meta.get("cwd"), source, config), sid, agent,
+                                    repo_name(meta.get("cwd"), source, config, folder=folder), sid, agent,
                                     f"codex:{parent_id}" if parent_id else None, role, role_basis,
                                     codex_tokens(delta), "point", at=timestamp(row.get("timestamp")), unit="counter_delta",
                                     origin_keys=origin_keys, base_keys=base_keys))
@@ -500,7 +506,7 @@ def parse(path: Path, source: dict, config: dict) -> Parsed:
                 attribution.of(cwd=row.get("cwd"), model=model,
                                recorded=row.get("provider"), native=row.get("agentId") or row.get("threadId"))
                 events.append(Event(identifier("router_request", prov, row["requestId"]), "model_router", prov, basis,
-                                    model, repo_name(row.get("cwd"), source, config), str(row.get("threadId") or row["requestId"]),
+                                    model, repo_name(row.get("cwd"), source, config, folder=folder), str(row.get("threadId") or row["requestId"]),
                                     agent, None, role, role_basis, tokens, "point", at=timestamp(row.get("at")), unit="router_request"))
         except SHAPE_ERRORS as exc:
             issues.append({"code": "invalid_accounting_record", "line": line, "exception": type(exc).__name__})
@@ -518,7 +524,7 @@ def parse(path: Path, source: dict, config: dict) -> Parsed:
             role, role_basis = role_name(None, None, False, source, config)
             attribution.of(cwd=meta.get("cwd"), model=model)
             events.append(Event(identifier("cli_total", sid, model), "claude_code", prov, basis, model,
-                                repo_name(meta.get("cwd"), source, config), sid, None, None, role, role_basis,
+                                repo_name(meta.get("cwd"), source, config, folder=folder), sid, None, None, role, role_basis,
                                 tokens, "aggregate", start=timestamp(source.get("since")), end=timestamp(source.get("until")),
                                 cli_usd=money(usage.get("costUSD")) if len(models) > 1 else result_cost, unit="run_model_total"))
     elif kind == "claude_stream":
@@ -630,6 +636,7 @@ def ingest(store: Store, config: dict, progress=None) -> dict:
     validate_config(config)
     store.put_config(config, {"state": "running", "registered_sources": len(config["sources"])})
     imported, failed, unread_files = 0, 0, 0
+    folder = cache(repo_fallback)  # For this ingest alone: the next one looks again.
     for source in config["sources"]:
         primary = source.get("accounting_role", "corroborating" if source["kind"] == "router" else "primary") == "primary"
         store.replay_receipts(source, config)
@@ -659,43 +666,45 @@ def ingest(store: Store, config: dict, progress=None) -> dict:
             code = "registered_root_missing" if root["health"] == "missing" else "registered_root_unreadable"
             store.failed_source(missing_id, source["name"], path, code, primary)
             failed += 1
-        for path in paths if progress is None else progress(source, paths):
-            source_id = identifier(source["name"], str(path))
-            seen.add(source_id)
-            try:
-                forms = readable_forms(path, source)
-                if not forms:  # Judged below as any absent file: a captured one rotates.
-                    seen.discard(source_id)
-                    unread += known.get(source_id, {}).get("sha256") is None
-                    continue
-                for physical in forms:
-                    try:
-                        before = physical.stat()
-                        parsed = parse(physical, source, config)
-                        after = physical.stat()
-                        if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
-                            raise ValueError("source_changed_during_import")
-                        if physical != forms[0]:  # The newer form failed: figures may have gone down.
-                            parsed.issues.append({"code": "compressed_form_unreadable"})
-                        if newer_form_unread(path, source, before.st_mtime_ns):
-                            parsed.issues.append({"code": "newer_compressed_form_unread"})
-                        break
-                    except (OSError, *SHAPE_ERRORS, *decompression_errors()):
-                        if physical == forms[-1]:
-                            raise
-                store.replace_source(source_id, source["name"], str(path), parsed.digest, parsed.events,
-                                     {"kind": source["kind"], "raw_lines": parsed.raw_lines, "issues": parsed.issues, "receipt": parsed.receipt,
-                                      "matching_roots": provenance.get(str(path), []),
-                                      **({"codex_copy": parsed.codex_copy} if parsed.codex_copy else {}),
-                                      "membership_settings": membership_settings(source),
-                                      "role_metadata": "sidecar agentType or explicit configuration", "bytes": before.st_size}, primary)
-                imported += 1
-            except (OSError, *SHAPE_ERRORS, *decompression_errors()) as exc:
-                store.failed_source(source_id, source["name"], str(path), "source_import_failed:" + type(exc).__name__, primary)
-                if source_id in known and known[source_id]["status"] == "retired" and known[source_id]["sha256"] is not None:
-                    seen.discard(source_id)
-                    failed_imports.add(source_id)
-                failed += 1
+        with store.grouped():  # Nothing in it reads what it stored; all is stored when it ends.
+            for path in paths if progress is None else progress(source, paths):
+                store.flush(due=True)  # Outside the `try`: a failure to store is not this file's.
+                source_id = identifier(source["name"], str(path))
+                seen.add(source_id)
+                try:
+                    forms = readable_forms(path, source)
+                    if not forms:  # Judged below as any absent file: a captured one rotates.
+                        seen.discard(source_id)
+                        unread += known.get(source_id, {}).get("sha256") is None
+                        continue
+                    for physical in forms:
+                        try:
+                            before = physical.stat()
+                            parsed = parse(physical, source, config, folder)
+                            after = physical.stat()
+                            if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
+                                raise ValueError("source_changed_during_import")
+                            if physical != forms[0]:  # The newer form failed: figures may have gone down.
+                                parsed.issues.append({"code": "compressed_form_unreadable"})
+                            if newer_form_unread(path, source, before.st_mtime_ns):
+                                parsed.issues.append({"code": "newer_compressed_form_unread"})
+                            break
+                        except (OSError, *SHAPE_ERRORS, *decompression_errors()):
+                            if physical == forms[-1]:
+                                raise
+                    store.replace_source(source_id, source["name"], str(path), parsed.digest, parsed.events,
+                                         {"kind": source["kind"], "raw_lines": parsed.raw_lines, "issues": parsed.issues, "receipt": parsed.receipt,
+                                          "matching_roots": provenance.get(str(path), []),
+                                          **({"codex_copy": parsed.codex_copy} if parsed.codex_copy else {}),
+                                          "membership_settings": membership_settings(source),
+                                          "role_metadata": "sidecar agentType or explicit configuration", "bytes": before.st_size}, primary)
+                    imported += 1
+                except (OSError, *SHAPE_ERRORS, *decompression_errors()) as exc:
+                    store.failed_source(source_id, source["name"], str(path), "source_import_failed:" + type(exc).__name__, primary)
+                    if source_id in known and known[source_id]["status"] == "retired" and known[source_id]["sha256"] is not None:
+                        seen.discard(source_id)
+                        failed_imports.add(source_id)
+                    failed += 1
         store.finish_registration(source, seen, primary, roots, failed_imports)
         if paths or suppress_empty(source, roots, store.sources(include_retired=True)):
             store.retire_empty(source["name"])

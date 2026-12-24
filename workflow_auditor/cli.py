@@ -481,8 +481,13 @@ def as_text(command: str, result: dict, terminal: bool, output: Path | None, **e
     return render(result, shutil.get_terminal_size(fallback=(100, 24)).columns, color, unicode, **extra)
 
 
+def with_notes(text: str, exc: BaseException) -> str:
+    notes = getattr(exc, "__notes__", ())  # What else failed on the way out.
+    return ". ".join([text.rstrip("."), *notes]) if notes else text
+
+
 def error_line(exc: Exception) -> str:
-    return json.dumps({"error": type(exc).__name__, "message": str(exc)})
+    return json.dumps({"error": type(exc).__name__, "message": with_notes(str(exc), exc)})
 
 
 def config_text(config: dict) -> str:
@@ -693,10 +698,10 @@ def main(argv: list[str] | None = None) -> int:
     except FAILURES as exc:
         print(error_line(exc), file=sys.stderr)
         return 2
-    except KeyboardInterrupt:
+    except KeyboardInterrupt as exc:
         if args.command not in (None, "ingest"):
             raise
-        say("Interrupted: the files already imported are kept; run it again to finish.")
+        say(with_notes("Interrupted: the files already imported are kept; run it again to finish.", exc))
         return 130
     finally:
         if store:
