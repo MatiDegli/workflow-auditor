@@ -30,6 +30,13 @@ class OverviewCase(FolderCase):
         window = mock.patch('workflow_auditor.cli.week', return_value=WEEK)
         window.start()
         self.addCleanup(window.stop)
+        self.skipping(False)
+
+    def skipping(self, on):
+        """Whether files just written count as settled, so that the next ingest may skip them."""
+        settled = mock.patch('workflow_auditor.adapters.SETTLED_NS', -10**18 if on else 10**18)
+        settled.start()
+        self.addCleanup(settled.stop)
 
     def codex(self, name='rollout-a.jsonl', data=None):
         total = {'input_tokens': 100, 'cached_input_tokens': 0, 'cache_write_input_tokens': 0,
@@ -318,6 +325,25 @@ class InterruptAndProgressTests(OverviewCase):
         for name in ('rollout', 's1', str(self.home)):
             self.assertNotIn(name, screen.getvalue())
 
+    def test_a_run_that_reads_nothing_says_what_a_first_one_does(self):
+        """Fault: "0 files read" passes for a failure or an empty history, or the progress stops short."""
+        self.codex()
+        self.skipping(True)
+        page, pages = self.ok()[0], []
+        self.ok('ingest', '--full')
+        for argv, counts in ((('ingest', '--full'), (2, None)), (('ingest',), (0, 2))):
+            receipt = json.loads(self.ok(*argv)[0])
+            self.assertEqual((receipt['imported_files'], receipt.get('unchanged_files')), counts)
+            self.ok('html', '--output', self.root / 'page.html')
+            pages.append((self.root / 'page.html').read_bytes())
+            (self.root / 'page.html').unlink()
+        self.assertEqual((self.ok(), pages[0]), ((page, ''), pages[1]))
+        screen = Terminal()
+        with mock.patch('sys.stderr', screen), mock.patch('sys.stdout', io.StringIO()):
+            from workflow_auditor.cli import main
+            self.assertEqual(main(['ingest']), 0)
+        self.assertEqual(screen.getvalue().split('\r')[-3], 'Reading logs: 2 of 2 files, 100% of bytes')
+
     def test_the_byte_share_is_of_the_files_done(self):
         """Fault: the share counts files, or the current file as done."""
         paths = [self.root / 'logs' / name for name in ('a.jsonl', 'b.jsonl')]
@@ -329,19 +355,20 @@ class InterruptAndProgressTests(OverviewCase):
         with mock.patch('time.monotonic', side_effect=range(10)):
             list(progress.Progress([source], screen)(source, paths))
         self.assertEqual(screen.getvalue().split('\r')[1:], ['Reading logs: 0 of 2 files, 0% of bytes',
-                                                             'Reading logs: 1 of 2 files, 30% of bytes'])
+                                                             'Reading logs: 1 of 2 files, 30% of bytes',
+                                                             'Reading logs: 2 of 2 files, 100% of bytes'])
 
     def test_the_line_fits_the_terminal_as_it_is_now_and_a_dumb_one_gets_none(self):
         """Fault: a narrow terminal fills with one line per draw, or a dumb one with control characters."""
         screen = Terminal()
         screen.fileno = lambda: 0
         shown = progress.Progress([], screen)
-        sizes = [os.terminal_size((columns, 24)) for columns in (200, 20, 20)]
+        sizes = [os.terminal_size((columns, 24)) for columns in (200, 20, 20, 20)]
         with mock.patch('os.get_terminal_size', side_effect=sizes), \
                 mock.patch('time.monotonic', side_effect=range(10)):
             list(shown({'name': 'a'}, [1, 2]))
             shown.erase()
-        self.assertEqual(screen.getvalue().split('\r')[2:], ['Reading logs: 1 of ', ' ' * 19, ''])
+        self.assertEqual(screen.getvalue().split('\r')[2:], ['Reading logs: 1 of ', 'Reading logs: 2 of ', ' ' * 19, ''])
         with mock.patch('sys.stderr', Terminal()), mock.patch.dict(os.environ, {'TERM': 'dumb'}):
             with progress.on_terminal([]) as none:
                 self.assertIsNone(none)
@@ -359,7 +386,8 @@ class InterruptAndProgressTests(OverviewCase):
         shown.stream = screen
         with mock.patch('time.monotonic', return_value=5.0):
             self.assertEqual(list(shown({'name': 'a'}, [3, 1, 2])), [3, 1, 2])
-        self.assertEqual(screen.getvalue(), '\rReading logs: 0 of 0 files, 0% of bytes')
+        self.assertEqual(screen.getvalue(), '\rReading logs: 0 of 0 files, 0% of bytes'
+                                            '\rReading logs: 3 of 3 files, 0% of bytes')
         self.assertEqual(shown.done, 3)  # files that appeared after the count are counted all the same
 
 

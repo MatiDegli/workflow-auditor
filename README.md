@@ -101,8 +101,8 @@ Visual page: workflow-auditor html --output workflow-auditor.html
 All history, by model: workflow-auditor report --group-by repo,model
 ```
 
-**The first run reads all your history, so it can take long, and for now each later run reads it all
-again.** On a terminal, stderr shows how many files are done. Ctrl-C keeps the files already imported;
+**The first run reads all your history, so it can take long; a later run reads only the files that
+changed.** On a terminal, stderr shows how many files are done. Ctrl-C keeps the files already imported;
 the report stays `partial` until a run finishes. The first run says on stderr which log folders it
 registered; a usual folder with no log in it is left out, and a later run says when one has logs that
 are not registered. With no log in either folder it exits 1 and creates nothing.
@@ -276,7 +276,22 @@ there; both `C:/Users/...` and `/mnt/c/Users/...` are accepted.
 `ingest` checks the configuration before it creates or opens a database. It reads the sources and
 writes only the chosen database. A root that is missing or first has no matching files is reported
 as partial coverage. Re-importing replaces observations of the same file and deduplicates copies
-by accounting identity. `report` and `compare` open the database read-only. Keep generated
+by accounting identity.
+
+`ingest`, like the bare command, reads only the files that changed since they were stored. A file
+counts as changed when it was replaced, or its size, modification time or change time differs, or
+those of its `.zst` or its `.meta.json`; when it changed less than two seconds before it was read; and
+when a working folder in it now belongs to another repository. A file that failed, or that was absent
+and came back, is read too. Every file is read once more after a new version of the code that reads
+the logs, of Python (3.13 to 3.14, not 3.14.1 to 3.14.2), or once `.zst` files can be read; a changed
+setting reads again the files of the sources it affects. Prices, roots, patterns and roles in the
+accounting are not such settings. The receipt counts the files read in `imported_files` and the
+others in `unchanged_files`, so `"imported_files": 0` beside it is not a failure.
+`ingest --full` reads every file again. Its receipt shows `unnoticed_changes` only when a file that
+an ordinary `ingest` would have left out was stored differently: that is a fault to report, unless
+another `ingest` with other settings was running.
+
+`report` and `compare` open the database read-only. Keep generated
 databases and reports out of version control; `data/` is ignored for that purpose.
 
 A further source registration inside `sources`:
@@ -465,8 +480,8 @@ writes no checksum in its `.zst` files, so some damage passes unnoticed. Without
 Without zstd the source then carries `newer_compressed_form_unread`, which makes the report
 `partial` and cannot be acknowledged; an exclusion raises nothing. An
 `exclude` pattern matching `X.jsonl` drops both forms; one matching only the `.zst` name, such as
-`*.zst`, drops that form and retires nothing already captured. A compressed rollout is parsed again
-at every ingest, like a plain one.
+`*.zst`, drops that form and retires nothing already captured. Compressing a rollout, or a change in
+either form, makes the next ingest read it again.
 
 Reading `.zst` needs `compression.zstd`, in Python 3.14 when it was built with it. Without it:
 

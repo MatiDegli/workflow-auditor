@@ -9,6 +9,8 @@ from typing import Callable, Iterator
 import hashlib
 import json
 import re
+import sys
+import time
 
 from .model import Event, Tokens, identifier, money, number, optional_number, timestamp
 from .store import Store
@@ -631,11 +633,69 @@ def validate_config(config: dict) -> None:
             raise ValueError("Pattern must be a usable relative glob")
 
 
-def ingest(store: Store, config: dict, progress=None) -> dict:
-    """`progress(source, paths)`, when given, yields those paths in order and counts them."""
+# The modules that decide what is stored of a file: editing any of them reads every file again.
+READ_BY = ("adapters.py", "model.py", "retention.py", "store.py")
+
+
+def code_digest() -> str | None:
+    """Taken once, as the modules load; None, and then nothing is skipped, when they cannot be read."""
+    try:
+        return hashlib.sha256(b"\0".join((Path(__file__).parent / name).read_bytes() for name in READ_BY)).hexdigest()
+    except OSError:
+        return None
+
+
+CODE = code_digest()
+SETTLED_NS = 2_000_000_000  # A file changed this recently could change again without its times showing it.
+# Settings that change no parse; keep_sources() refreshes what a row says of them. Any other counts, known or not.
+NOT_PARSED = {"name", "roots", "pattern", "accounting_role", "rotation_policy", "prices", "price_book", "notes"}
+
+
+def reading_rules(source: dict, config: dict) -> str | None:
+    """All that a parse depends on, but the files and the working folders."""
+    settings = [[(k, v) for k, v in s.items() if k not in NOT_PARSED] for s in (source, {**config, "sources": None})]
+    return CODE and identifier(CODE, sys.version_info[:2], zstd_module() is not None, json.dumps(settings))
+
+
+def file_states(path: Path, source: dict) -> list | None:
+    """Identity, size, modification and change times of each file that reading `path` looks at, or None if in doubt.
+    The inode, because files written together can share the rest, and a renamed folder moves them unmarked."""
+    files = [path]
+    if source["kind"] == "codex":
+        files.append(Path(f"{path}.zst"))
+    elif source["kind"] == "claude":
+        files.append(path.with_suffix(".meta.json"))
+    states, settled = [], time.time_ns() - SETTLED_NS
+    for file in files:
+        try:
+            stat = file.stat()
+        except FileNotFoundError:
+            states.append(None)
+            continue
+        except OSError:
+            return None
+        if stat.st_ctime_ns > settled:
+            return None
+        states.append([stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns])
+    return states
+
+
+def unchanged(row: dict | None, read: dict | None, folder: Callable[[str | None], str]) -> bool:
+    """Reading the file again would store what `row` holds, but for what keep_sources() refreshes."""
+    if not read or not row or row["status"] != "imported" or row.get("provenance_valid") is not True or row.get("read") != read:
+        return False
+    try:  # The repository also comes from the working folder and the `.git` above it.
+        return all(folder(pair["inputs"]["cwd"]) == pair["inputs"]["fallback"] for pair in row["receipt"]["attribution"])
+    except (OSError, ValueError):
+        return False
+
+
+def ingest(store: Store, config: dict, progress=None, full: bool = False) -> dict:
+    """Reads the files that changed since they were stored, or all of them with `full`.
+    `progress(source, paths)`, when given, yields those paths in order and counts them."""
     validate_config(config)
     store.put_config(config, {"state": "running", "registered_sources": len(config["sources"])})
-    imported, failed, unread_files = 0, 0, 0
+    imported, failed, unread_files, unchanged_files, unnoticed = 0, 0, 0, 0, 0
     folder = cache(repo_fallback)  # For this ingest alone: the next one looks again.
     for source in config["sources"]:
         primary = source.get("accounting_role", "corroborating" if source["kind"] == "router" else "primary") == "primary"
@@ -651,6 +711,9 @@ def ingest(store: Store, config: dict, progress=None) -> dict:
         seen: set[str] = set()
         failed_imports: set[str] = set()
         unread = 0  # Never captured, compressed only, without zstd.
+        rules = reading_rules(source, config)
+        kept: dict[str, list] = {}  # Not read: the roots that match each now.
+        again: list[tuple] = []  # Read only because of `full`.
         for path in missing:
             path = str(path)
             missing_id = identifier(source["name"], path)
@@ -672,11 +735,18 @@ def ingest(store: Store, config: dict, progress=None) -> dict:
                 source_id = identifier(source["name"], str(path))
                 seen.add(source_id)
                 try:
+                    files = file_states(path, source)  # Before anything else looks at them.
                     forms = readable_forms(path, source)
                     if not forms:  # Judged below as any absent file: a captured one rotates.
                         seen.discard(source_id)
                         unread += known.get(source_id, {}).get("sha256") is None
                         continue
+                    read = {"files": files, "rules": rules} if files and rules else None
+                    skipped = unchanged(known.get(source_id), read, folder)
+                    if skipped and not full:
+                        kept[source_id] = provenance.get(str(path), [])
+                        continue
+                    stored = store.file_content(source_id) if skipped else None
                     for physical in forms:
                         try:
                             before = physical.stat()
@@ -685,6 +755,7 @@ def ingest(store: Store, config: dict, progress=None) -> dict:
                             if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
                                 raise ValueError("source_changed_during_import")
                             if physical != forms[0]:  # The newer form failed: figures may have gone down.
+                                read = None  # It may be readable next time.
                                 parsed.issues.append({"code": "compressed_form_unreadable"})
                             if newer_form_unread(path, source, before.st_mtime_ns):
                                 parsed.issues.append({"code": "newer_compressed_form_unread"})
@@ -697,14 +768,22 @@ def ingest(store: Store, config: dict, progress=None) -> dict:
                                           "matching_roots": provenance.get(str(path), []),
                                           **({"codex_copy": parsed.codex_copy} if parsed.codex_copy else {}),
                                           "membership_settings": membership_settings(source),
-                                          "role_metadata": "sidecar agentType or explicit configuration", "bytes": before.st_size}, primary)
+                                          "role_metadata": "sidecar agentType or explicit configuration", "bytes": before.st_size,
+                                          **({"read": read} if read else {})}, primary)
                     imported += 1
+                    if skipped:
+                        again.append((path, files, source_id, stored))
                 except (OSError, *SHAPE_ERRORS, *decompression_errors()) as exc:
                     store.failed_source(source_id, source["name"], str(path), "source_import_failed:" + type(exc).__name__, primary)
                     if source_id in known and known[source_id]["status"] == "retired" and known[source_id]["sha256"] is not None:
                         seen.discard(source_id)
                         failed_imports.add(source_id)
                     failed += 1
+        store.keep_sources(source, kept, known, primary)
+        unchanged_files += len(kept)
+        # A file that changed meanwhile says nothing of the skip.
+        unnoticed += sum(store.file_content(source_id) != content and file_states(path, source) == files
+                         for path, files, source_id, content in again)
         store.finish_registration(source, seen, primary, roots, failed_imports)
         if paths or suppress_empty(source, roots, store.sources(include_retired=True)):
             store.retire_empty(source["name"])
@@ -715,8 +794,9 @@ def ingest(store: Store, config: dict, progress=None) -> dict:
         store.set_unread(identifier(source["name"], "zstd_unavailable"), source["name"], unread, primary)
         unread_files += unread
     failed = sum(s["status"] == "unavailable" for s in store.sources())
-    receipt = {"imported_files": imported, "unavailable_sources": failed, "registered_sources": len(config["sources"]),
-               "network_calls": 0, "raw_prompt_storage": False,
+    receipt = {"imported_files": imported, **({"unchanged_files": unchanged_files} if unchanged_files else {}),
+               **({"unnoticed_changes": unnoticed} if unnoticed else {}),
+               "unavailable_sources": failed, "registered_sources": len(config["sources"]), "network_calls": 0, "raw_prompt_storage": False,
                **({"zstd_unavailable_files": unread_files} if unread_files else {})}
     store.set_import_state("complete", receipt)
     return receipt

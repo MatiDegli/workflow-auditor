@@ -18,10 +18,13 @@ def controls(source: dict) -> dict:
     return {k: timestamp(source.get(k)) for k in ('since', 'until')} if source['kind'] == 'claude_stream' else {}
 
 
+def receipt_roots(source: dict) -> list[dict]:
+    return [{k: r[k] for k in ('identity', 'resolved', 'type')} for r in root_states(source)]
+
+
 def capture(source: dict, digest: str, attribution: list[dict], replayable: bool = True) -> dict:
-    roots = [{k: r[k] for k in ('identity', 'resolved', 'type')} for r in root_states(source)]
     return {'version': 1, 'sha256': digest, 'kind': source['kind'], 'adapter_version': ADAPTER_VERSIONS[source['kind']],
-            'roots': roots, 'controls': controls(source), 'attribution': attribution, 'replayable': replayable}
+            'roots': receipt_roots(source), 'controls': controls(source), 'attribution': attribution, 'replayable': replayable}
 
 
 def result_shape(value: object) -> bool:

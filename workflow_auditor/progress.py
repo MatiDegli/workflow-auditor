@@ -45,6 +45,9 @@ class Progress:
             yield path
             self.done += 1
             self.read += self.sizes.get((source["name"], path), 0)
+        if self.done >= len(self.sizes):  # Files not read again pass too fast to be drawn: show the end.
+            self.drawn = float("-inf")
+            self.draw()
 
     def draw(self) -> None:
         now = time.monotonic()

@@ -402,7 +402,7 @@ class MembershipTests(unittest.TestCase):
     def test_20_nonretired_import_failure(self):
         original = self.row()
         with mock.patch('workflow_auditor.adapters.parse', side_effect=PermissionError('injected')):
-            for _ in range(2): self.run_ingest()
+            for _ in range(2): ingest(self.store, self.config, full=True)
         row = self.row()
         self.assertEqual(row['status'], 'unavailable')
         self.assertEqual(row['receipt'], original['receipt'])

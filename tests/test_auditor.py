@@ -180,7 +180,7 @@ class AuditorTests(unittest.TestCase):
                 'prices':BOOK,'password':'SECRET'}
         ingest(self.store,config)
         first=report(self.store,Selection())
-        ingest(self.store,config)
+        ingest(self.store,config,full=True)
         self.assertEqual(first,report(self.store,Selection()))
         self.assertNotIn('SECRET',json.dumps(self.store.config()))
         self.store.close();self.store=Store(self.root/'accounting.sqlite')

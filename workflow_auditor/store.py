@@ -4,6 +4,7 @@ from collections import Counter, defaultdict
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Callable
+import hashlib
 import json
 import sqlite3
 import time
@@ -220,9 +221,36 @@ class Store:
             for sid, digest, raw in rows:
                 detail = json.loads(raw)
                 if "receipt" in detail:
-                    detail["provenance_valid"], detail["provenance_reason"] = receipt_matches(
-                        {**detail, "sha256": digest}, source, config)
-                    self.db.execute("UPDATE sources SET detail=? WHERE id=?", (json.dumps(detail), sid))
+                    judged = receipt_matches({**detail, "sha256": digest}, source, config)
+                    if judged != (detail.get("provenance_valid"), detail.get("provenance_reason")):
+                        detail["provenance_valid"], detail["provenance_reason"] = judged
+                        # Not over a row that another ingest stored meanwhile: its `read` would tell of other content.
+                        self.db.execute("UPDATE sources SET detail=? WHERE id=? AND detail=?", (json.dumps(detail), sid, raw))
+
+    def keep_sources(self, source: dict, kept: dict[str, list], known: dict[str, dict], primary: bool) -> None:
+        """Refresh what the rows of files not read again say of the registration. `kept` has the roots that
+        match each file now and `known` the rows as they were read: one stored meanwhile by another ingest stays."""
+        from .retention import membership_settings, receipt_roots
+        roots, settings, changes = receipt_roots(source), membership_settings(source), []
+        for source_id, matching in kept.items():
+            detail = {k: v for k, v in known[source_id].items() if k not in ("id", "registration", "path", "sha256", "status")}
+            now = {**detail, "primary": primary, "matching_roots": matching, "membership_settings": settings,
+                   "receipt": {**detail["receipt"], "roots": roots}}
+            if now != detail:
+                changes.append((json.dumps(now), source_id, json.dumps(detail)))
+        with self.db:
+            self.db.executemany("UPDATE sources SET detail=? WHERE id=? AND detail=?", changes)
+
+    def file_content(self, source_id: str) -> str:
+        """A digest of what is stored of a file, without `read` nor what keep_sources() refreshes."""
+        digest, status, raw = self.db.execute("SELECT sha256,status,detail FROM sources WHERE id=?", (source_id,)).fetchone()
+        detail = json.loads(raw)
+        detail["receipt"].pop("roots")
+        content = hashlib.sha256(json.dumps([digest, status, {k: v for k, v in detail.items() if k not in (
+            "read", "primary", "matching_roots", "membership_settings")}]).encode())
+        for row in self.db.execute("SELECT event_key,payload FROM observations WHERE source_id=? ORDER BY event_key", (source_id,)):
+            content.update(json.dumps(row).encode())
+        return content.hexdigest()
 
     def failed_source(self, source_id: str, registration: str, path: str, code: str, primary: bool | None = None) -> None:
         # Keep the previous receipt and observations; explicitly mark them stale. The accounting role

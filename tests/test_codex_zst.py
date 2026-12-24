@@ -96,7 +96,7 @@ class CodexZstTests(unittest.TestCase):
     def acknowledgment(self, **entry): return parse_acknowledgments(json.dumps({"schema": SCHEMA, "acknowledgments": [entry]}).encode())
 
     def figures(self):
-        rows = [{k: v for k, v in s.items() if k != "bytes"} for s in self.store.sources()]  # The physical size.
+        rows = [{k: v for k, v in s.items() if k not in ("bytes", "read")} for s in self.store.sources()]  # Of the physical file.
         return rows, self.observations(), json.dumps(self.report()), markdown(self.report())
 
     def test_01_compressing_changes_nothing(self):

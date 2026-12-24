@@ -5,11 +5,13 @@ from unittest import mock
 import json
 import os
 import random
+import re
 import shutil
 import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 from workflow_auditor import adapters, cli
@@ -19,6 +21,7 @@ DAY = "2026-10-20T00:00:"
 SCRIPT = """if 1:
     import json, os, sys
     from workflow_auditor import adapters, store
+    adapters.SETTLED_NS = 10**18  # Nothing is skipped.
     db, config, die, at, store.GROUP_ROWS = sys.argv[1], json.loads(sys.argv[2]), sys.argv[3], int(sys.argv[4]), int(sys.argv[5])
     s, seen, parse = store.Store(db), [], adapters.parse
     def count(*args):
@@ -41,6 +44,18 @@ def content(path, order=True):
         return {t: sorted(db.execute(f"SELECT {'rowid,' if order else ''}* FROM {t}").fetchall()) for t in tables}
 
 
+def comparable(path):
+    """The content without what tells a file that was read from one that was not."""
+    tables = content(path, order=False)
+    tables["sources"] = [(*row[:5], json.dumps({k: v for k, v in json.loads(row[5]).items() if k != "read"})) for row in tables["sources"]]
+    metadata = dict(tables["metadata"])
+    state = json.loads(metadata["import_state"])
+    if "imported_files" in state:
+        state["imported_files"] += state.pop("unchanged_files", 0)
+    tables["metadata"] = {**metadata, "import_state": state}
+    return tables
+
+
 def one_at_a_time():
     """The reference: each file in its own transaction, each folder looked at for every row."""
     return mock.patch.multiple(Store, grouped=lambda self: nullcontext(), flush=lambda self, due=False: None), \
@@ -55,6 +70,14 @@ class GroupedCase(unittest.TestCase):
         self.logs, self.db = self.root / "logs", self.root / "a.sqlite"
         self.logs.mkdir()
         self.config = {"sources": [{"name": "n", "kind": "normalized", "roots": [str(self.logs)]}]}
+        self.skipped = 0
+        self.settled(False)  # Nothing is skipped, however slow the machine.
+
+    def settled(self, on):
+        """Whether files just written may be skipped. Not 0 for yes: the clock of a virtual machine can step back."""
+        patch = mock.patch.object(adapters, "SETTLED_NS", -10**18 if on else 10**18)
+        patch.start()
+        self.addCleanup(patch.stop)
 
     def write(self, name, *keys, **extra):
         rows = [dict(key=k, client="c", provider="p", provider_basis="b", model="m", repo="r", run=name, agent=None, parent=None,
@@ -64,13 +87,15 @@ class GroupedCase(unittest.TestCase):
         path.write_text("".join(json.dumps(r) + "\n" for r in rows))
         return path
 
-    def ingest(self, db=None, rows=20_000, seconds=60, **patches):
+    def ingest(self, db=None, rows=20_000, seconds=60, full=False, **patches):
         store = Store(db or self.db)
         store.db.execute("PRAGMA synchronous=OFF")  # A busy disk would take most of the time of these tests.
         try:
             with mock.patch.multiple("workflow_auditor.store", GROUP_ROWS=rows, GROUP_SECONDS=seconds), \
                     mock.patch.multiple(adapters, **patches) if patches else nullcontext():
-                return adapters.ingest(store, json.loads(json.dumps(self.config)))
+                receipt = adapters.ingest(store, json.loads(json.dumps(self.config)), full=full)
+                self.skipped += receipt.get("unchanged_files", 0)
+                return receipt
         finally:
             store.close()
 
@@ -80,12 +105,12 @@ class GroupedCase(unittest.TestCase):
             self.ingest(self.root / name, **patches)
         return self.root / name
 
-    def stop_at(self, name, error=KeyboardInterrupt):
-        def parse(path, *args, real=adapters.parse):
+    def stop_at(self, name, error=KeyboardInterrupt, step="parse"):
+        def stopped(path, *args, real=getattr(adapters, step)):
             if path.stem == name:
                 raise error
             return real(path, *args)
-        return parse
+        return stopped
 
     def paths(self):
         with closing(sqlite3.connect(self.db)) as db:
@@ -97,9 +122,18 @@ class RandomHistoryTests(GroupedCase):
         """Fault: a group changes a value, an order, a failure or a retirement, or loses a file at a stop."""
         for seed in (20261224, random.randrange(10**6)):
             with self.subTest(seed=seed):
-                self.history(random.Random(seed), self.root / str(seed))
+                self.history(random.Random(seed), self.root / str(seed), self.reference)
 
-    def history(self, R, top):
+    def test_skipping_and_reading_everything_store_the_same_content(self):
+        """Fault: a change that is not noticed, or a file not read that a full read would store otherwise."""
+        self.settled(True)
+        for seed in (20261224, 7, random.randrange(10**6)):
+            with self.subTest(seed=seed):
+                self.history(random.Random(seed), self.root / str(seed), lambda name, **patches: self.ingest(
+                    self.root / name, full=True, **patches), comparable)
+        self.assertGreater(self.skipped, 100)  # Else it proved nothing.
+
+    def history(self, R, top, reference, view=content):
         claude, codex, self.logs = top / "claude", top / "codex", top / "normal"
         homes = [top / "w" / str(i) for i in range(3)]
         for folder in (claude, codex, self.logs, *(h / ".git" for h in homes)):
@@ -129,7 +163,7 @@ class RandomHistoryTests(GroupedCase):
             ({"c": claude, "x": codex}[kind] / f"{name}.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
 
         def change():
-            what, files = R.choice("add add grow break delete delete restore git alias exclude hide".split()), sorted(top.glob("[cn]*/*.jsonl"))
+            what, files = R.choice("add add grow break delete delete restore git alias exclude hide same sidecar type role".split()), sorted(top.glob("[cn]*/*.jsonl"))
             path, source = R.choice(files), R.choice(self.config["sources"])
             saved.setdefault(path, path.read_bytes())
             if what == "add":
@@ -150,6 +184,16 @@ class RandomHistoryTests(GroupedCase):
                 self.config["repo_aliases"] = R.choice([{}, {str(homes[0]): "alias"}])
             elif what == "exclude":
                 source["exclude"] = R.choice([[], ["*1.jsonl"], ["*"]])
+            elif what == "same":  # Its size and modification time say nothing.
+                times = path.stat().st_atime_ns, path.stat().st_mtime_ns
+                path.write_bytes(re.sub(rb'(input_t[a-z]+": )\d', rb"\g<1>%d" % R.randint(1, 9), path.read_bytes()))
+                os.utime(path, ns=times)
+            elif what == "sidecar":
+                (claude / f"{path.stem}.meta.json").write_text(json.dumps({"agentType": R.choice(["odd", "scout"])}))
+            elif what == "type":
+                self.config["type_roles"] = R.choice([{}, {"odd": "scribe"}])
+            elif what == "role":
+                source["accounting_role"] = R.choice(["primary", "corroborating"])
             elif what == "hide":
                 source["roots"] = [source["roots"][0].removesuffix("-gone") + R.choice(["", "-gone"])]
         for _ in range(12):
@@ -157,13 +201,16 @@ class RandomHistoryTests(GroupedCase):
         for step in range(12):
             stopped = R.choice([None, None, *(p.stem for p in top.glob("[cn]*/*.jsonl"))])
             rows = R.choice([1, 4, 9, 20_000])
-            for patches in ([{"parse": self.stop_at(stopped)}] if stopped else []) + [{}]:
-                for run in (lambda: self.reference(f"{top.name}-one", **patches), lambda: self.ingest(self.root / f"{top.name}-group", rows, **patches)):
+            for patches in ([{"readable_forms": self.stop_at(stopped, step="readable_forms")}] if stopped else []) + [{}]:
+                for run in (lambda: reference(f"{top.name}-one", **patches), lambda: self.ingest(self.root / f"{top.name}-group", rows, **patches)):
                     try:
                         run()
                     except KeyboardInterrupt:
                         self.assertTrue(patches)
-                self.assertEqual(content(self.root / f"{top.name}-one"), content(self.root / f"{top.name}-group"), f"step {step}, {patches}")
+                if patches and view is comparable:
+                    continue  # A stopped run leaves what it did not reach as it was.
+                self.assertEqual(view(self.root / f"{top.name}-one"), view(self.root / f"{top.name}-group"), f"step {step}, {patches}")
+            time.sleep(0.01)  # So that a change of the same size moves the change time, whose clock can be coarse.
             for _ in range(R.randint(1, 4)):
                 change()
 

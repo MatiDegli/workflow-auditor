@@ -465,11 +465,11 @@ def ingest_config(path: Path) -> dict:
     return config
 
 
-def import_logs(db: Path, config: dict) -> dict:
+def import_logs(db: Path, config: dict, full: bool = False) -> dict:
     store = Store(db)
     try:
         with progress.on_terminal(config["sources"]) as shown:
-            return ingest(store, config, shown)
+            return ingest(store, config, shown, full)
     finally:
         store.close()
 
@@ -565,6 +565,7 @@ def main(argv: list[str] | None = None) -> int:
     imp = commands.add_parser("ingest", help="Import registered local sources as accounting metadata")
     imp.add_argument("--config", type=Path, help="Give it with --db, or neither: sources.json of the tool's folder")
     imp.add_argument("--db", type=Path, help="Give it with --config, or neither: history.sqlite of the tool's folder")
+    imp.add_argument("--full", action="store_true", help="Read every file again, not only those that changed")
     init = commands.add_parser("init-config", help="Write an editable source configuration; does not import")
     init.add_argument("--output", type=Path, help="Default: sources.json of the tool's folder, ~/.workflow-auditor")
     for command in ("report", "compare", "series", "runs", "context", "categories"):
@@ -636,7 +637,7 @@ def main(argv: list[str] | None = None) -> int:
             if db is None:
                 config_path = folder.present(folder.sources_file(), "sources", "init-config")
                 db = folder.database()
-            result = import_logs(db, ingest_config(config_path))
+            result = import_logs(db, ingest_config(config_path), args.full)
         else:
             db = args.db
             if db is None:

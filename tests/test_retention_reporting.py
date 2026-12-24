@@ -248,7 +248,7 @@ class ReportingTests(unittest.TestCase):
         self.source['roots'].remove(str(missing))
         self.assertEqual(self.ingest()['unavailable_sources'], 0)
         self.assertEqual(self.view()['coverage']['unavailable_primary_sources'], 0)
-        with mock.patch('workflow_auditor.adapters.parse', side_effect=PermissionError): self.ingest()
+        with mock.patch('workflow_auditor.adapters.parse', side_effect=PermissionError): ingest(self.store, self.config, full=True)
         self.path.unlink()
         self.assertEqual(self.ingest()['unavailable_sources'], 2)
         self.assertEqual(self.view()['coverage']['unavailable_primary_sources'], 2)
