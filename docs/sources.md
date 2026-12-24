@@ -17,7 +17,7 @@ python3 audit.py report
 
 These use the tool's own folder, `~/.workflow-auditor`. It holds `sources.json`, the configuration
 `init-config` writes, which you may edit (Windows roots, repository aliases, roles, price book), and
-`history.sqlite`, the database `ingest` fills. `WORKFLOW_AUDITOR_HOME` moves the folder: set it to an
+`history.sqlite`, the database `ingest` fills. `note-quota` keeps `quota.jsonl` there. `WORKFLOW_AUDITOR_HOME` moves the folder: set it to an
 absolute path or one that starts with `~`, and move there everything the folder holds. To back it up,
 copy the whole folder. Do either while no `ingest` is running. To start over or remove your data,
 delete it; the database can keep history whose logs are gone, so that history can be lost.

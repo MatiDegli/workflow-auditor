@@ -15,7 +15,7 @@ dependencies = []
 Homepage = "https://github.com/MatiDegli/workflow-auditor"
 
 [project.scripts]
-workflow-auditor = "workflow_auditor.cli:main"
+workflow-auditor = "workflow_auditor.__main__:main"
 
 [tool.setuptools]
 packages = ["workflow_auditor"]

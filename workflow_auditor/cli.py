@@ -14,7 +14,7 @@ import sys
 import time
 
 from .adapters import ingest, local_path, validate_config
-from . import __url__, __version__, folder, progress, quota
+from . import __url__, __version__, folder, progress, quota, quota_notes
 from .acknowledgments import parse_acknowledgments
 from .labels import read_labels
 from .model import timestamp
@@ -559,6 +559,9 @@ def overview() -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["note-quota"]:
+        return quota_notes.main(argv[1:])
     parser = argparse.ArgumentParser(description="Offline multi-provider workflow accounting. No provider calls. "
                                      "Without a command: import the logs and print the last 7 days.")
     parser.add_argument("--version", action="version", version=f"workflow-auditor {__version__} {__url__}")
@@ -613,6 +616,7 @@ def main(argv: list[str] | None = None) -> int:
     page.add_argument("--acknowledgments", type=Path, help="Explicit source-issue acknowledgments file")
     page.add_argument("--hide-names", action="store_true", help="Leave the names of repositories, tasks, custom roles and private providers out of the file; model names stay")
     quota.options(commands.add_parser("quota", help="How much of Codex's limits is used, and at what pace"), DB_HELP)
+    commands.add_parser("note-quota", help="Record how much of a provider's limit is used, typed or from Claude Code's status line")
     args = parser.parse_args(argv)
     store, default_db = None, None
     try:

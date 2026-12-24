@@ -16,6 +16,8 @@ Commands are written as `python3 audit.py ...`, which runs from a checkout. With
 | `runs` | The runs with the highest list estimate |
 | `context` | How large the requests are |
 | `categories` | The list estimate split into fresh input, cache and output |
+| `quota` | How much of Codex's limits is used, and at what pace |
+| `note-quota` | Records how much of a limit is used, typed or from Claude Code's status line |
 
 ## One command
 
@@ -239,6 +241,36 @@ no unpriced event, no aggregate crossing the selection boundary and nothing unde
 otherwise they are lower bounds computed from known amounts.
 
 `complete` is also given at the top level, the same value, so it is there when `totals` is empty.
+
+## How much of a limit is used
+
+`quota` shows how much of each Codex limit is used, how that compares with an even pace, and when it would
+run out at two paces: the window's average and that of the last 24 hours. It reads the database, so run
+`ingest` first. An invented example:
+
+```text
+Codex, weekly limit      57% used, 44% of the week gone: 13 points above an even pace
+  read 60 min ago        window Mon 21 Dec 09:00 to Mon 28 Dec 09:00
+  runs out               at this week's average, about Sat 26 Dec 19:00, 38 h before the reset;
+                         at the pace of the last 24 hours, about Sat 26 Dec 03:00, 2 days before the reset
+A percentage covers the whole account, other machines and chat included.
+
+```
+
+`--live` reads Codex's newest sessions instead. With `--live --margin 2` it exits 1 when the limit is used up
+or use is more than 2 points above an even pace now, 0 when it is not, and 2 without a reading: a script can
+ask it before it starts more work. The percentage covers the whole account, also other machines and chat.
+A run-out date is left out when there are too few readings.
+
+`note-quota` records how much of a limit is used: typed, or from Claude Code's status line with
+`--status-line`. `note-quota --help` shows the setting to add. From the status line it keeps only percentages
+and reset times, in `quota.jsonl` of the tool's folder. `quota` does not read these records yet.
+
+```bash
+python3 audit.py note-quota --provider anthropic --used 35 --resets 2027-03-05T18:00+02:00
+```
+
+Write your own percentage and next reset: a time that has passed, or is more than one window away, is refused.
 
 ## List estimate by token category
 
