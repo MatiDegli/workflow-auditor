@@ -16,7 +16,7 @@ Commands are written as `python3 audit.py ...`, which runs from a checkout. With
 | `runs` | The runs with the highest list estimate |
 | `context` | How large the requests are |
 | `categories` | The list estimate split into fresh input, cache and output |
-| `quota` | How much of Codex's limits is used, and at what pace |
+| `quota` | How much of each limit is used, and at what pace |
 | `note-quota` | Records how much of a limit is used, typed or from Claude Code's status line |
 
 ## One command
@@ -244,17 +244,21 @@ otherwise they are lower bounds computed from known amounts.
 
 ## How much of a limit is used
 
-`quota` shows how much of each Codex limit is used, how that compares with an even pace, and when it would
-run out at two paces: the window's average and that of the last 24 hours. It reads the database, so run
-`ingest` first. An invented example:
+`quota` shows how much of each limit is used, how that compares with an even pace, and when it would
+run out at two paces: the window's average and that of the last 24 hours. Codex writes its limits in its logs,
+so run `ingest` first. Claude Code and z.ai do not: record theirs with `note-quota`, below. An invented example:
 
 ```text
+Claude Code, weekly limit  63% used, 70% of the week gone: 7 points below an even pace
+  read 15 min ago        window Sat 19 Dec 14:00 to Sat 26 Dec 14:00
+  runs out               it lasts at either pace
+Claude Code, 5 hours     24% used, resets Thu 24 Dec 14:00
+  read 15 min ago
 Codex, weekly limit      57% used, 44% of the week gone: 13 points above an even pace
   read 60 min ago        window Mon 21 Dec 09:00 to Mon 28 Dec 09:00
   runs out               at this week's average, about Sat 26 Dec 19:00, 38 h before the reset;
                          at the pace of the last 24 hours, about Sat 26 Dec 03:00, 2 days before the reset
 A percentage covers the whole account, other machines and chat included.
-
 ```
 
 `--live` reads Codex's newest sessions instead. With `--live --margin 2` it exits 1 when the limit is used up
@@ -264,13 +268,26 @@ A run-out date is left out when there are too few readings.
 
 `note-quota` records how much of a limit is used: typed, or from Claude Code's status line with
 `--status-line`. `note-quota --help` shows the setting to add. From the status line it keeps only percentages
-and reset times, in `quota.jsonl` of the tool's folder. `quota` does not read these records yet.
+and reset times, in `quota.jsonl` of the tool's folder.
 
 ```bash
 python3 audit.py note-quota --provider anthropic --used 35 --resets 2027-03-05T18:00+02:00
 ```
 
 Write your own percentage and next reset: a time that has passed, or is more than one window away, is refused.
+
+`quota` reads that file whichever database `--db` names, and also when there is no database yet.
+
+- **Two sources for one limit.** You can also type a reading of Codex's limit. The newest reading counts,
+  typed or from the logs. If it is more than 2 points lower, `quota` says that the use fell, and gives no
+  run-out date for that window. A wrong percentage goes away when you type the right one within 10 minutes, or
+  when the readings before and after it agree without it. If its reset is more than 10 minutes away from the other one, `quota` shows the
+  older reading as "also seen".
+- **After a reset** the use is unknown until the next reading. Claude's weekly limit moves on to its next week.
+  One window after the reset, the limit is no longer shown.
+- **What cannot be read**, such as a damaged row, is said on stderr, and the rest is shown. `quota` exits 2 only
+  when something could not be read and no limit is left to show, or when the file that `--db` names cannot be opened as a database.
+- In JSON, `source` is `codex_log`, `typed` or `status_line`.
 
 ## List estimate by token category
 

@@ -9,9 +9,11 @@ import argparse
 import json
 import math
 import sqlite3
+import sys
 
 from .adapters import SHAPE_ERRORS, local_path, recorded_time
 from .overview import started_as
+from .quota_notes import PROVIDERS, noted
 from .quota_readings import COPIED, MARGIN, QuotaReadings
 from .store import Store
 
@@ -43,9 +45,19 @@ def limits(rows: Iterable[tuple], now: float) -> list[dict]:
             if now < groups[key][-1][5] + key[2] * 60]
 
 
+def _believed(own: list[tuple]) -> list[tuple]:
+    """Without the typed readings that the next one, within a day, shows wrong: typed again within 10 minutes, or
+    outside the readings before and after, which agree without it."""
+    def wrong(before: tuple | None, row: tuple, after: tuple) -> bool:
+        return row[7] == "typed" and after[0] <= row[0] + DAY and (
+            after[7] == "typed" and after[0] <= row[0] + MARGIN
+            or before is not None and after[4] >= before[4] - FALL and not before[4] - FALL <= row[4] <= after[4] + FALL)
+    return [r for b, r, a in zip([None, *own], own, own[1:]) if not wrong(b, r, a)] + own[-1:]
+
+
 def _used(own: list[tuple]) -> tuple[float, float | None, list[tuple]]:
     """Of one window: the highest value since its last fall, when it fell, and the highest value at each reading."""
-    high, fell, points = 0.0, None, []
+    own, high, fell, points = _believed(own), 0.0, None, []
     for number, (at, provider, _, _, used, *_) in enumerate(own, 1):
         # An idle Claude Code session hands its status line an old value: within a day a reading goes back up.
         if high - used > FALL and not (provider == "anthropic" and any(r[4] >= high - FALL and r[0] <= at + DAY for r in own[number:])):
@@ -65,10 +77,10 @@ def _limit(name: str | None, group: list[tuple], now: float) -> dict:
         return min(100.0, max(0.0, 100.0 * (moment - (end - length)) / length))
 
     others: list[dict] = []
-    for when, *_, end, _, _ in reversed(group):
+    for when, *_, end, _, origin in reversed(group):
         if end > now and all(abs(end - known) > MARGIN for known in (resets, *(o["resets"] for o in others))):
             others.append({"used_percent": _used([r for r in group if abs(r[5] - end) <= MARGIN])[0], "at": when,
-                           "resets": end, "elapsed_percent_now": gone(now, end)})
+                           "resets": end, "elapsed_percent_now": gone(now, end), "source": origin.partition(":")[0]})
     state, before = "reset" if now >= resets else "used_up" if high >= 100 else "current", gone(at, resets)
     runs_out = None
     if state == "current" and fell is None and high >= LEAST and at - start >= DAY:
@@ -244,6 +256,7 @@ def text(found: list[dict], now: float, margin: float | None = None) -> str:
             line(read, window)
         if limit["fell_at"] is not None and limit["state"] != "reset":
             line("  fell", f"{day(limit['fell_at'])}: a reset given early, or another account with the same reset"
+                 + {"status_line": ", or an old value from an idle session", "typed": ", or a percentage typed wrong"}.get(reading["source"], "")
                  + ("; so no run-out date" if minutes >= 1440 else ""))
         if limit.get("runs_out"):
             why, words = limit["runs_out"]["no_date"], {"lasts": "it lasts", "already_used_up": "already used up", "too_few_readings": "too few readings"}
@@ -261,6 +274,7 @@ def text(found: list[dict], now: float, margin: float | None = None) -> str:
                  + (f"; topped up {day(c['topped_up_at'])}" if c["topped_up_at"] else ""))
         for other in limit["other_windows"]:
             line("  also seen", f"{other['used_percent']:.0f}%, resets {day(other['resets'])}; another account, or a limit that was reset early"
+                 + (", or a reset typed wrong" if "typed" in (reading["source"], other["source"]) else "")
                  + ("; " + gate(other["used_percent"], other["elapsed_percent_now"]) if judged else ""))
         if judged:
             line("  margin", "the window that was read has ended, so it closes nothing" if limit["state"] == "reset"
@@ -271,9 +285,10 @@ def text(found: list[dict], now: float, margin: float | None = None) -> str:
 
 
 def options(command: argparse.ArgumentParser, db_help: str) -> None:
-    command.add_argument("--provider", help="Only the limits of this one, named as in the reports: openai")
+    command.add_argument("--provider", choices=PROVIDERS, help="Only the limits of this one: openai is Codex, anthropic is Claude Code")
     command.add_argument("--format", choices=("text", "json"), default="text")
-    command.add_argument("--db", type=Path, help=db_help)
+    command.add_argument("--db", type=Path, help=db_help + ". Only Codex's readings come from it: those of note-quota "
+                         "are yours, and are read from the tool's folder whichever database this names")
     command.add_argument("--live", action="store_true", help="Read Codex's newest session files, not the database; without a reading, exit 2")
     command.add_argument("--sessions", type=Path, help="With --live: where the session files are (default: $CODEX_HOME/sessions, or ~/.codex/sessions)")
     command.add_argument("--margin", type=float, help="With --live: exit 1 when a window of a day or more is used up, or now "
@@ -287,13 +302,36 @@ def show(args: argparse.Namespace, found: list[dict], now: float) -> None:
         print(text(found, now, args.margin), end="")
 
 
-def from_database(args: argparse.Namespace, store: Store, now: float) -> int:
-    found = limits([r for r in stored(store, now) if args.provider in (None, r[1])], now)
+def recorded(args: argparse.Namespace, store: Store | None, trouble: list[str], now: float) -> int:
+    """The limits of the database and those of `note-quota`, together. `trouble` holds what could not be read so far:
+    it is said on stderr, and is an error only when no limit is left to show."""
+    rows, notes = [], []
+    if store and args.provider in (None, "openai"):
+        try:
+            rows = stored(store, now)
+        except ValueError as exc:
+            trouble.append(str(exc))
+    codex = len(trouble)
+    try:
+        notes, damaged = noted()
+        if damaged:
+            trouble.append(f"Skipped {damaged} damaged row{'s' * (damaged != 1)} of quota.jsonl, which note-quota writes")
+        elif trouble and not notes:
+            trouble.append(f"to record a limit yourself, see `{started_as()} note-quota --help`")
+    except (OSError, ValueError) as exc:
+        trouble.append(f"Cannot read what note-quota recorded: {exc}")
+    found = limits([r for r in rows + notes if args.provider in (None, r[1])], now)
+    if trouble and not found:
+        raise ValueError("; ".join(trouble))
+    trouble[:codex] = [f"Codex's limits are not shown: {words}" for words in trouble[:codex]]
     if found or args.format == "json":
         show(args, found, now)
     else:
-        print(f"No reading of a current limit{' of ' + args.provider if args.provider else ''} here. Only Codex's are read: it writes "
-              f"them in its logs as it works on a ChatGPT plan, and `{started_as()} ingest` reads the new logs.")
+        print(f"No reading of a current limit{' of ' + args.provider if args.provider else ''} here. Codex writes its own in its logs as it "
+              f"works on a ChatGPT plan, and `{started_as()} ingest` reads the new logs; `{started_as()} note-quota --help` shows how to "
+              "record any other.")
+    if sys.stderr:  # None when it is closed, and print would then use stdout.
+        print(*trouble, sep="\n", end="\n" * bool(trouble), file=sys.stderr)
     return 0
 
 

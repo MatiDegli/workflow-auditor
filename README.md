@@ -102,7 +102,7 @@ What it does not know, it says: the price lists have no price for GLM, so its co
 | `workflow-auditor report --group-by repo,model` | All history, grouped as you choose |
 | `workflow-auditor series --since DATE --until DATE --every day` | The same figures per day; also `1h`, `week` or `month` |
 | `workflow-auditor runs --format markdown` | The runs with the highest list price |
-| `workflow-auditor quota` | How much of Codex's limits is used, and when they would run out |
+| `workflow-auditor quota` | How much of each limit is used, and when it would run out |
 
 A `DATE` has a time and a zone, such as `2026-10-20T00:00:00Z`. [All the commands][commands] also covers
 comparing two periods, your own task labels, the size of requests and the price of cached tokens.

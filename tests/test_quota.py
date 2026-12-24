@@ -13,8 +13,10 @@ from test_unchanged_files import UnchangedCase
 from workflow_auditor import cli, quota
 from workflow_auditor.query import Selection, report
 from workflow_auditor.quota import limits, over, plain, text
+from workflow_auditor.quota_notes import KEYS
 from workflow_auditor.store import Store
 
+REPO = Path(__file__).resolve().parent.parent
 HOUR, WEEK = 3600, 10080
 START = 1_797_732_000  # 2026-12-20T02:00:00Z
 RESETS = START + 7 * 24 * HOUR
@@ -95,7 +97,7 @@ class LimitTests(unittest.TestCase):
     def test_a_new_window_before_the_old_one_ends(self):
         """Fault: two windows are added or mixed, or the other one is hidden. One at 0% slides: it is not another."""
         found = one(row(50, 28), *(row(60 + i, 0, RESETS + (60 + i) * HOUR) for i in range(3)), row(70, 5, RESETS + 65 * HOUR))
-        self.assertEqual((used(found), found["other_windows"]), (5, [{"used_percent": 28, "at": START + 50 * HOUR, "resets": RESETS,
+        self.assertEqual((used(found), found["other_windows"]), (5, [{"used_percent": 28, "at": START + 50 * HOUR, "source": "codex_log", "resets": RESETS,
                                                                        "elapsed_percent_now": 100 * 100 / 168}]))
         for margin, words in ((-32, "over"), (-31, "not over")):  # 28% used, 59.5% gone: 31.5 below.
             self.assertIn(f"early; now 59.5% of it gone, {words} the margin of {margin}", text([found], START + 100 * HOUR, margin))
@@ -151,6 +153,22 @@ class LimitTests(unittest.TestCase):
             self.assertEqual(found["fell_at"], fell, (back, use))
         self.assertEqual(one(row(50, 40), row(60, 45, limit=None))["limit"], "codex")
 
+    def test_a_percentage_typed_wrong(self):
+        """Fault: it takes the run-out date away until the reset; or the cure hides a true fall."""
+        def typed(hours, percent):
+            return row(hours, percent, session="typed")[:7] + ("typed",)
+        cases = (((row(50, 60), typed(51, 90), row(52, 61)), 61, False), ((row(50, 60), typed(51, 6), row(52, 61)), 61, False),
+                 ((typed(50, 60), typed(51, 90), typed(51.1, 61)), 61, False), ((typed(50, 6), typed(50.1, 60)), 60, False),
+                 ((row(50, 60), typed(51, 90), row(75.1, 61)), 61, True),  # More than a day later nothing shows it wrong.
+                 ((row(50, 60), typed(51, 5), row(52, 6)), 6, True), ((row(50, 80), typed(51, 20)), 20, True),
+                 ((row(50, 60), typed(51, 62), row(52, 63)), 63, False), ((row(50, 60), row(51, 90), row(52, 61)), 61, True))
+        for rows, percent, fell in cases:
+            found = one(*rows)
+            self.assertEqual((used(found), found["fell_at"] is not None), (percent, fell), rows)
+        self.assertIn("or a percentage typed wrong", text([one(row(50, 80), typed(51, 20))], START + 100 * HOUR))
+        idle = [row(h, u, provider="anthropic", limit=None)[:7] + ("status_line",) for h, u in ((50, 70), (51, 40))]
+        self.assertIn("or an old value from an idle session", text([one(*idle)], START + 100 * HOUR))
+
     def test_after_the_reset(self):
         """Fault: an old percentage is shown as current, closes the gate, or a window that is not fixed moves forward."""
         found = one(row(160, 110), at=168)
@@ -186,7 +204,7 @@ class LimitTests(unittest.TestCase):
         self.assertNotIn("spent", words[1])
 
 
-class CommandTests(UnchangedCase):
+class QuotaCase(UnchangedCase):
     def setUp(self):
         super().setUp()
         self.source["kind"] = "codex"
@@ -212,6 +230,8 @@ class CommandTests(UnchangedCase):
         code, out, _ = self.run_quota(*argv, "--format", "json", **options)
         return code, [(used(l), l["reading"]["at"]) for l in json.loads(out)["limits"]]
 
+
+class CommandTests(QuotaCase):
     def test_the_copied_readings_of_a_fork(self):
         """Fault: a fork's old percentages, dated at its start, look new; or its own, a minute later, are dropped."""
         self.rollout("a", (50, 40), (60, 20), written=60)
@@ -314,6 +334,145 @@ class CommandTests(UnchangedCase):
         self.assertEqual(self.run_quota(*live, hours=84)[0], 0)
         for wrong in (("--margin", 2), ("--sessions", self.logs), (*live, "--margin", "nan"), (*live, "--db", self.db), (*live, "--provider", "anthropic")):
             self.assertEqual(self.run_quota(*wrong)[0], 2, wrong)
+
+
+class NotedTests(QuotaCase):
+    """What `note-quota` wrote, beside the database or without it."""
+    def setUp(self):
+        super().setUp()
+        self.notes = self.root / "home/quota.jsonl"
+        self.notes.parent.mkdir()
+
+    def note(self, hours, used, provider="anthropic", limit=None, minutes=WEEK, resets=RESETS, how="status_line"):
+        with open(self.notes, "a") as file:
+            file.write(json.dumps(dict(zip(KEYS, (START + hours * HOUR, provider, limit, minutes, used, resets, how)))) + "\n")
+
+    def found(self, *argv, **options):
+        """With exit 0 and only JSON on stdout: the limits, and what stderr says."""
+        code, out, err = self.run_quota(*argv, "--format", "json", **options)
+        self.assertEqual(code, 0, err)
+        return json.loads(out)["limits"], err
+
+    def codex(self, *readings):
+        self.rollout("a", *readings)
+        self.ingest()
+
+    def test_beside_the_database(self):
+        """Fault: --db hides the person's notes, a limit loses its source, or a path or a session is printed."""
+        self.codex((90, 60))
+        self.note(95, 24, minutes=300, resets=START + 101 * HOUR)
+        self.note(95, 41)
+        self.note(80, 12, limit="Fable", how="typed")
+        self.note(80, 5, "z.ai", how="typed")
+        every = [("anthropic", None, WEEK, "status_line"), ("anthropic", None, 300, "status_line"), ("anthropic", "Fable", WEEK, "typed"),
+                 ("openai", "codex", WEEK, "codex_log"), ("z.ai", None, WEEK, "typed")]
+        for provider in (None, "anthropic", "openai", "z.ai"):
+            known, err = self.found("--db", self.db, *(("--provider", provider) if provider else ()))
+            self.assertEqual([(l["provider"], l["limit"], l["window_minutes"], l["reading"]["source"]) for l in known],
+                             [e for e in every if provider in (None, e[0])])
+            self.assertEqual(err, "")
+        for form in ("text", "json"):
+            code, out, err = self.run_quota("--db", self.db, "--format", form)
+            self.assertEqual((code, err, str(self.root) in out, "rollout-" in out), (0, "", False, False))
+        with redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit):
+            cli.main(["quota", "--provider", "claude"])
+        self.assertIn("invalid choice", err.getvalue())
+
+    def test_a_typed_reading_and_the_log_of_one_limit(self):
+        """Fault: they make two limits, or where they disagree the older one is in force or nothing is said."""
+        other = RESETS + 9 * HOUR
+        for later, typed, resets, expected in (
+                ([], 62, RESETS + 300, (62, "typed", None, [])),
+                ([(98, 63)], 62, RESETS + 300, (63, "codex_log", None, [])),
+                ([], 30, RESETS, (30, "typed", "2026-12-24T01:00:00Z", [])),  # Newer and lower: a fall, with its date.
+                ([(98, 63)], 90, RESETS, (63, "codex_log", None, [])),  # Typed wrong: the log goes on without it.
+                ([], 33, other, (33, "typed", None, [(60, "codex_log")])),  # Another reset is another window.
+                ([(98, 63)], 33, other, (63, "codex_log", None, [(33, "typed")]))):
+            with self.subTest(later=later, typed=typed, resets=resets):
+                self.codex((90, 60), *later)
+                self.notes.unlink(missing_ok=True)
+                with mock.patch.object(cli.time, "time", lambda: START + 95 * HOUR), redirect_stdout(io.StringIO()):
+                    cli.main(["note-quota", "--provider", "openai", "--used", str(typed), "--resets", plain(resets, "at")])
+                [limit], _ = self.found("--db", self.db)
+                self.assertEqual((used(limit), limit["reading"]["source"], limit["fell_at"],
+                                  [(o["used_percent"], o["source"]) for o in limit["other_windows"]]), expected)
+                self.assertEqual("or a reset typed wrong" in self.run_quota("--db", self.db)[1], resets == other)
+
+    def test_without_a_database(self):
+        """Fault: who only typed a reading gets an error; a mistake in --db passes; or nothing says what to run."""
+        for provider in ("openai", None):
+            code, out, err = self.run_quota(*(("--provider", provider) if provider else ()))
+            self.assertEqual((code, out, len(err.splitlines())), (2, "", 1))
+            for words in ("No database at", "run init-config, then ingest, first; to record", "note-quota --help"):
+                self.assertIn(words, json.loads(err)["message"])
+        code, out, err = self.run_quota("--provider", "z.ai")  # Nothing failed: the database has none of z.ai.
+        self.assertEqual((code, "current limit of z.ai" in out, "note-quota --help" in out, err), (0, True, True, ""))
+        self.note(95, 41)
+        self.assertEqual(self.found("--provider", "anthropic")[1], "")
+        self.assertTrue(self.found()[1].startswith("Codex's limits are not shown: No database at"))
+        out = io.StringIO()
+        with mock.patch.object(cli.time, "time", lambda: START + 100 * HOUR), redirect_stdout(out), mock.patch("sys.stderr", None):
+            self.assertEqual(cli.main(["quota", "--format", "json"]), 0)
+        json.loads(out.getvalue())  # Closed stderr: no words among the JSON.
+        self.codex()
+        with closing(sqlite3.connect(self.db)) as db:
+            db.execute("DROP TABLE quota")
+        default = self.root / "home/history.sqlite"
+        for argv, words in (((), "No database at"), (("--db", self.db), "holds no readings of the limits"), ((), "Not an SQLite database")):
+            known, err = self.found(*argv)
+            self.assertEqual(([used(l) for l in known], len(err.splitlines()), words in err), ([41], 1, True), err)
+            default.write_text("damaged " * 200)
+        for provider in ("openai", "anthropic"):
+            code, out, err = self.run_quota("--db", self.root / "none.sqlite", "--provider", provider)
+            self.assertEqual((code, out, "does not exist" in err), (2, "", True))
+
+    def test_damaged_and_refused_notes(self):
+        """Fault: rows are skipped in silence, or a pipe in the place of the notes hangs or hides Codex's part."""
+        self.codex((90, 60))
+        self.notes.write_text('{"at": 17\n[]\n')
+        for argv in ((), ("--provider", "openai")):
+            known, err = self.found("--db", self.db, *argv)
+            self.assertEqual(([used(l) for l in known], err), ([60], "Skipped 2 damaged rows of quota.jsonl, which note-quota writes\n"))
+        code, out, err = self.run_quota()  # No database, and no row that can be read.
+        self.assertEqual((code, out, "No database" in err, "2 damaged rows" in err), (2, "", True, True))
+        elsewhere = self.root / "elsewhere"
+        elsewhere.write_text("mine\n")
+        for make in (os.mkfifo, lambda path: path.symlink_to(elsewhere)):
+            self.notes.unlink()
+            make(self.notes)
+            known, err = self.found("--db", self.db)
+            self.assertEqual(([used(l) for l in known], len(err.splitlines()), "is not a regular file" in err), ([60], 1, True), err)
+            code, out, err = self.run_quota("--db", self.db, "--provider", "anthropic")
+            self.assertEqual((code, out, "is not a regular file" in err), (2, "", True))
+
+    def test_the_time_of_a_note(self):
+        """Fault: a note of the future hides the true one, an idle session's old value is a fall, or a week that ended
+        long ago comes back as the current one."""
+        for hours, percent in ((50, 60), (51, 40), (52, 61), (120, 99)):
+            self.note(hours, percent)
+        [limit], _ = self.found("--provider", "anthropic")
+        self.assertEqual((used(limit), limit["fell_at"], limit["other_windows"]), (61, None, []))
+        self.notes.unlink()
+        self.note(100, 81)  # Its window ends at 168 h; the next one, at 336 h.
+        for hours, resets in ((168, "2027-01-03T02:00:00Z"), (335, "2027-01-03T02:00:00Z"), (100 + 2 * 168, None), (100 + 9 * 168, None)):
+            code, out, _ = self.run_quota("--provider", "anthropic", hours=hours)
+            self.assertEqual((code, "used since: unknown" in out, "No reading of a current limit" in out), (0, bool(resets), not resets))
+            known, _ = self.found("--provider", "anthropic", hours=hours)
+            self.assertEqual([(l["state"], l["resets"]) for l in known], [("reset", resets)] if resets else [])
+
+    def test_the_example_of_the_documentation(self):
+        """Fault: the output changed and docs/commands.md shows the old one."""
+        zone = os.environ.get("TZ")
+        self.addCleanup(lambda: (os.environ.pop("TZ") if zone is None else os.environ.update(TZ=zone), time.tzset()))
+        os.environ["TZ"] = "UTC"
+        time.tzset()
+        self.rollout("a", (81, 31), (105, 57), resets=START + 199 * HOUR)  # At 105 h it is Thursday 24, 11:00.
+        self.ingest()
+        for hours, percent in ((81.75, 54), (105.75, 63)):
+            self.note(hours, percent, resets=START + 156 * HOUR)
+        self.note(105.75, 24, minutes=300, resets=START + 108 * HOUR)
+        section = (REPO / "docs/commands.md").read_text(encoding="utf-8").split("## How much of a limit is used")[1]
+        self.assertEqual(self.run_quota("--db", self.db, hours=106)[:2], (0, section.split("```text\n")[1].split("```")[0]))
 
 
 if __name__ == "__main__":

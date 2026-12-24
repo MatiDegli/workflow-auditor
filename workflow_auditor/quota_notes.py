@@ -188,7 +188,9 @@ def typed(args, now: float) -> tuple:
     minutes = WINDOWS.get(args.window) or re.fullmatch("[0-9]{1,7}", args.window) and int(args.window)
     if not minutes:
         raise ValueError("Write --window as week, 5h or a number of minutes, such as 1440")
-    limit = args.limit or ("codex" if args.provider == "openai" else None)  # As Codex names its own in its logs.
+    limit = args.limit
+    if args.provider == "openai" and (limit or "codex").lower() == "codex":
+        limit = "codex"  # As Codex names its own in its logs.
     if not re.fullmatch(r"[0-9]{1,4}(\.[0-9]+)?", args.used) or float(args.used) > 1000:
         raise ValueError("Write --used as a percentage from 0 to 1000, without the sign, such as 81")
     try:

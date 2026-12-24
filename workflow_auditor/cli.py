@@ -449,6 +449,11 @@ def write_new(path: Path, text: str) -> None:
         raise ValueError(f"Cannot write {path}: {exc.strerror}") from None
 
 
+def default_database() -> Path:
+    first = "ingest" if os.path.lexists(folder.sources_file()) else "init-config, then ingest,"
+    return folder.present(folder.database(), "database", first)
+
+
 def name_database(path: Path | None) -> None:
     """Say on stderr which database was read, when --db did not say it."""
     if path and sys.stderr:  # None when it is closed, and print would then use stdout.
@@ -615,7 +620,7 @@ def main(argv: list[str] | None = None) -> int:
     page.add_argument("--labels", type=Path, help="Per-user task labels file; its names become the titles of the runs")
     page.add_argument("--acknowledgments", type=Path, help="Explicit source-issue acknowledgments file")
     page.add_argument("--hide-names", action="store_true", help="Leave the names of repositories, tasks, custom roles and private providers out of the file; model names stay")
-    quota.options(commands.add_parser("quota", help="How much of Codex's limits is used, and at what pace"), DB_HELP)
+    quota.options(commands.add_parser("quota", help="How much of each limit is used, and at what pace"), DB_HELP)
     commands.add_parser("note-quota", help="Record how much of a provider's limit is used, typed or from Claude Code's status line")
     args = parser.parse_args(argv)
     store, default_db = None, None
@@ -646,16 +651,23 @@ def main(argv: list[str] | None = None) -> int:
             result = import_logs(db, ingest_config(config_path), args.full)
         elif args.command == "quota" and (args.live or args.sessions or args.margin is not None):
             return quota.live(args, next(root for kind, _, root in usual_folders() if kind == "codex"), time.time())
+        elif args.command == "quota":
+            trouble: list[str] = []
+            if args.db or args.provider in (None, "openai"):  # The database holds no reading of the others.
+                try:
+                    db = args.db or default_database()
+                    store = Store(db, readonly=True)
+                except (ValueError, OSError) as exc:
+                    if args.db:  # Named by hand: a mistake in the path must not pass for no use.
+                        raise
+                    trouble.append(str(exc))
+            code = quota.recorded(args, store, trouble, time.time())
+            name_database(db if store and not args.db else None)
+            return code
         else:
             db = args.db
             if db is None:
-                first = "ingest" if os.path.lexists(folder.sources_file()) else "init-config, then ingest,"
-                db = default_db = folder.present(folder.database(), "database", first)
-            if args.command == "quota":
-                store = Store(db, readonly=True)
-                code = quota.from_database(args, store, time.time())
-                name_database(default_db)
-                return code
+                db = default_db = default_database()
             if args.command == "html":
                 check_output(args.output)  # Before the work, and again when writing.
             else:

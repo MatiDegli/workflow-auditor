@@ -53,7 +53,7 @@ class NoteQuotaTests(FolderCase):
         self.assertEqual([row[1:] for row in rows], [('z.ai', 'Fable 5.2', 1500, 81.0, NOW + 90000, None, 'typed'),
                                                      ('z.ai', None, 10080, 1000.0, NOW + 90000, None, 'typed')])
         self.assertTrue(damaged == 0 and all(0 <= row[0] - NOW < 600 for row in rows))
-        self.typed(used='1000', provider='openai', resets=iso(NOW + 7 * 86400 + 500))
+        self.typed(used='1000', provider='openai', resets=iso(NOW + 7 * 86400 + 500), limit='Codex')
         self.typed(used='1000', provider='openai', limit='other')
         self.typed(used='1000')
         self.assertEqual([row[1:3] for row in noted()[0][2:]], [('openai', 'codex'), ('openai', 'other'), ('z.ai', None)])
