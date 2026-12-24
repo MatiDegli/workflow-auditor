@@ -2,7 +2,6 @@ from itertools import count
 from datetime import datetime, timezone
 from pathlib import Path
 import json
-import sqlite3
 import tempfile
 import unittest
 
@@ -254,23 +253,22 @@ class CodexCopyTests(unittest.TestCase):
                 self.assertIn(phrase, text)
 
     def test_14_schema_version(self):
-        """Fault: the version rises without a new field, stays 1 with one, or 3 is accepted."""
+        """Fault: the version depends on the rows, a row without copy keys pays for them, or 4 is accepted."""
         self.rollout("parent", "p", [1000])
         self.ingest()
-        self.assertEqual(self.version(), "1")
-        payload, = self.store.db.execute("SELECT payload FROM observations").fetchone()
-        self.assertNotIn("_keys", payload)
+        self.assertEqual(self.version(), "3")
+        self.assertEqual(self.store.db.execute("SELECT origin,origin2,more FROM observations").fetchall(), [(None, None, None)])
         path = self.base / "db.sqlite"
         Store(path, readonly=True).close()
         self.rollout("fork", "f", [1000], forked="p")
         self.ingest()
-        self.assertEqual(self.version(), "2")
+        self.assertEqual(self.version(), "3")
         reader = Store(path, readonly=True)
         self.addCleanup(reader.close)
         self.assertEqual(self.input(report(reader, Selection())), 1000)
         with self.store.db:
-            self.store.db.execute("UPDATE metadata SET value='3' WHERE key='schema_version'")
-        with self.assertRaisesRegex(ValueError, "newer version of workflow-auditor wrote this database .schema 3.: upgrade"):
+            self.store.db.execute("UPDATE metadata SET value='4' WHERE key='schema_version'")
+        with self.assertRaisesRegex(ValueError, "newer version of workflow-auditor wrote this database .schema 4.: upgrade"):
             Store(path, readonly=True)
 
     def test_15_rotated_file_of_the_earlier_adapter(self):
@@ -337,21 +335,6 @@ class CodexCopyTests(unittest.TestCase):
         self.ingest()
         result = self.report()
         self.assertEqual((self.input(result), self.codes(result)), (1500, []))
-
-    def test_18_base_keys_raise_the_version_atomically(self):
-        """Fault: base keys alone keep version 1, or rows are committed without the version."""
-        self.rollout("second", "s", [3000], first_last=1000)
-        with self.store.db:
-            self.store.db.execute("CREATE TRIGGER refuse BEFORE UPDATE ON metadata WHEN NEW.key='schema_version' "
-                                  "BEGIN SELECT RAISE(ABORT, 'refused'); END")
-        with self.assertRaises(sqlite3.DatabaseError):
-            self.ingest()
-        self.assertEqual(self.version(), "1")
-        self.assertEqual(self.store.db.execute("SELECT count(*) FROM observations").fetchone(), (0,))
-        with self.store.db:
-            self.store.db.execute("DROP TRIGGER refuse")
-        self.ingest()
-        self.assertEqual(self.version(), "2")
 
     def test_19_two_reports_in_one_snapshot(self):
         """Fault: the cached events lose the Codex history on the second report."""

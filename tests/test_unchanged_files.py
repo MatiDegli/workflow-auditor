@@ -225,7 +225,8 @@ class FullTests(UnchangedCase):
         self.assertIsNone(self.unnoticed())
         self.source["accounting_role"] = "corroborating"
         self.assertIsNone(self.unnoticed())
-        for change in ("UPDATE observations SET payload=replace(payload,'\"repo\": \"r\"','\"repo\": \"x\"') WHERE event_key='two'",
+        for change in ("UPDATE scopes SET data=replace(data,'\"repo\": \"r\"','\"repo\": \"x\"') WHERE source_id=(SELECT source_id FROM observations WHERE event_key='two')",
+                       "UPDATE observations SET output_total=2 WHERE event_key='two'",
                        "UPDATE sources SET sha256=replace(sha256,'a','b'),detail=replace(detail,json_extract(detail,'$.receipt.sha256'),"
                        "replace(json_extract(detail,'$.receipt.sha256'),'a','b')) WHERE path LIKE '%a.jsonl'"):
             with closing(sqlite3.connect(self.db)) as db, db:

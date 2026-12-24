@@ -65,9 +65,9 @@ and a first counter above its request adds only the request. A fork with no obse
 parent session counts everything and raises `fork_parent_missing`; a continued file whose starting
 counter is not observed raises `counter_base_missing`. Both are source issues.
 
-A database that holds such rows moves to schema version 2, which earlier auditors refuse. Codex files
-are parsed again at the next ingest. A rotated Codex file imported by the earlier adapter cannot be,
-and makes the report `partial` with an adapter-version mismatch, because it may hold copied history.
+Codex files that an earlier version stored without this are parsed again at the next ingest. A rotated
+Codex file imported by the earlier adapter cannot be, and makes the report `partial` with an
+adapter-version mismatch, because it may hold copied history.
 A retired Codex file imported by the earlier adapter cannot be restored once its file is gone.
 
 ## Prices

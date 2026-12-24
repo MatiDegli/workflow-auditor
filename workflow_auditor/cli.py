@@ -466,7 +466,7 @@ def ingest_config(path: Path) -> dict:
 
 
 def import_logs(db: Path, config: dict, full: bool = False) -> dict:
-    store = Store(db)
+    store = Store(db, say=say)
     try:
         with progress.on_terminal(config["sources"]) as shown:
             return ingest(store, config, shown, full)

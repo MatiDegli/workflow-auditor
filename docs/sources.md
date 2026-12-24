@@ -62,6 +62,16 @@ others in `unchanged_files`, so `"imported_files": 0` beside it is not a failure
 an ordinary `ingest` would have left out was stored differently: that is a fault to report, unless
 another `ingest` with other settings was running.
 
+A database written by an earlier version, with one JSON text per event, is converted once, by the first
+`ingest` or bare command after the upgrade: about a minute for each 2.5 GB. For that moment it needs 60%
+of its size free beside it, and a third in the temporary folder; then a large one takes about a third of the size.
+Queries ask for that `ingest` first. Earlier versions refuse the converted database, so copy it before
+if you may go back. A conversion that is cut, or finds no room, changes nothing; cut in its last step,
+when it gives the space back, the database is converted and stays large. An event it cannot convert
+stays as it was, and stops only the reports that read it. To convert a copy without reading logs, open
+it for writing:
+`python3 -c "from workflow_auditor.store import Store; Store('copy.sqlite', say=print).close()"`.
+
 `report` and `compare` open the database read-only. Keep generated
 databases and reports out of version control; `data/` is ignored for that purpose.
 

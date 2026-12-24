@@ -1,25 +1,88 @@
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
+from dataclasses import MISSING
 from pathlib import Path
 from typing import Callable
 import hashlib
 import json
+import math
+import os
 import sqlite3
 import time
 
-from .model import INFORMATIONAL, Event, reconcile
+from .model import INFORMATIONAL, Event, Tokens, reconcile
 
 
 TABLES = {"metadata", "sources", "observations"}
 GROUP_SECONDS, GROUP_ROWS = 1.0, 20_000  # Of files read and not yet stored, inside grouped().
+CHUNK = 5000  # Rows converted and read back at a time.
+SCHEMA = "3"  # 1 and 2 kept each event as one JSON payload; 2 told that some had Codex copy keys.
+# A stored event is a row of columns; `scope`, the number in its file of the values that many events share;
+# and `more`, a JSON object with what neither holds, almost always NULL. With a NULL `scope`, `more` is the
+# whole payload of an earlier version that _convert() could not turn into columns.
+LAYOUT = ("""
+        CREATE TABLE IF NOT EXISTS scopes (
+          source_id TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+          n INTEGER NOT NULL, data TEXT NOT NULL,
+          PRIMARY KEY(source_id,n)) WITHOUT ROWID""", """
+        CREATE TABLE IF NOT EXISTS observations (
+          source_id TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+          event_key TEXT NOT NULL, scope INTEGER,
+          at,  -- No type: an integer stays one.
+          input_total INTEGER, cache_read INTEGER, cache_write INTEGER, output_total INTEGER, reasoning INTEGER,
+          write_5m INTEGER, write_1h INTEGER, origin TEXT, origin2 TEXT, more TEXT,
+          PRIMARY KEY(source_id,event_key))""", """
+        CREATE INDEX IF NOT EXISTS event_lookup ON observations(event_key)""")
+COUNTS = tuple(Tokens.__dataclass_fields__)
+COLUMNS = ",".join(("source_id,event_key,scope,at", *COUNTS, "origin,origin2,more"))
+STORE_ROW = f"INSERT INTO observations({COLUMNS}) VALUES ({','.join('?' * (COLUMNS.count(',') + 1))})"
+COPY_KEYS = {"origin_keys", "base_keys"}  # Absent when empty, as in Event.data().
+SCOPE = ("client", "provider", "provider_basis", "model", "repo", "run", "agent", "parent", "role", "role_basis",
+         "speed", "geo", "unit")
+# The other fields in their order, each with its usual value: a new one needs nothing here, `more` holds it.
+USUAL = {**{name: None if field.default is MISSING else field.default for name, field in Event.__dataclass_fields__.items()
+            if name not in COPY_KEYS}, "time_kind": "point"}
+UNUSUAL = {name: usual for name, usual in USUAL.items() if name not in (*SCOPE, "key", "at", "tokens")}
+
+
+def pack(event_key: str, data: dict) -> tuple[str, tuple]:
+    """The scope and the columns, from `at`, of an event's data()."""
+    more = {name: data[name] for name, usual in UNUSUAL.items() if data[name] != usual}
+    if data["key"] != event_key:
+        more["key"] = data["key"]
+    at, counts, origins = data["at"], [data["tokens"][name] for name in COUNTS], data.get("origin_keys", ())
+    if not (at is None or type(at) is float and math.isfinite(at) or type(at) is int and abs(at) < 2**63):
+        more["at"], at = at, None
+    if not all(n is None or type(n) is int and abs(n) < 2**63 for n in counts):  # What SQLite can hold.
+        more["tokens"], counts = data["tokens"], [None] * len(COUNTS)
+    if len(origins) > 2 or not all(key.isascii() for key in origins):  # A lone surrogate is safe in JSON alone.
+        more["origin_keys"], origins = origins, ()
+    if "base_keys" in data:
+        more["base_keys"] = data["base_keys"]
+    return (json.dumps({name: data[name] for name in SCOPE}),
+            (at, *counts, *origins, *[None] * (2 - len(origins)), json.dumps(more, allow_nan=False) if more else None))
+
+
+def unpack(scopes: dict[tuple[str, int], dict], row: tuple) -> dict:
+    """The data() that pack() was given, its keys in the same order, from a whole row of observations."""
+    source_id, event_key, scope, at, *counts, origin, origin2, more = row
+    if scope is None:
+        return json.loads(more)
+    data = {**scopes[source_id, scope], "key": event_key, "at": at, "tokens": dict(zip(COUNTS, counts))}
+    if origin is not None:
+        data["origin_keys"] = [origin] if origin2 is None else [origin, origin2]
+    if more is not None:
+        data.update(json.loads(more))
+    return data
 
 
 class Store:
-    def __init__(self, path: str | Path, readonly: bool = False):
+    def __init__(self, path: str | Path, readonly: bool = False, say: Callable[[str], None] = lambda text: None):
         """Readers open an existing auditor database read-only; writers create a missing one but never
-        adopt an existing file without the auditor schema."""
+        adopt an existing file without the auditor schema. A writer converts a database of an earlier
+        version, which takes a while: `say` is told."""
         self._snapshot_active = False
         self._snapshot_events = None
         self._widened: dict[str, list[dict]] = {}  # By source, its issues as events() widened them.
@@ -43,11 +106,17 @@ class Store:
                 # A writer takes a file that holds nothing: a creation that never committed leaves one.
                 if version is None and (objects or readonly):
                     raise ValueError(f"Not a workflow-auditor database: {path}")
-                if version is not None and version[0] not in ("1", "2"):  # 2: some row holds Codex copy keys.
-                    if str(version[0]).isdecimal() and int(version[0]) > 2:
+                if version is not None and version[0] not in ("1", "2", SCHEMA):
+                    if str(version[0]).isdecimal() and int(version[0]) > int(SCHEMA):
                         raise ValueError(f"A newer version of workflow-auditor wrote this database (schema "
                                          f"{version[0]}): upgrade to read it: {path}")
                     raise ValueError("Unsupported database schema")
+                if version is not None and version[0] != SCHEMA:
+                    if readonly:
+                        raise ValueError("An earlier version of workflow-auditor wrote this database: run ingest once "
+                                         "to convert it. It is one way: copy the file first if you may go back to "
+                                         f"that version: {path}")
+                    self._convert(path, say)
             if not readonly:
                 self._initialize()
         except sqlite3.OperationalError as exc:  # Before DatabaseError, its base class.
@@ -74,19 +143,90 @@ class Store:
         CREATE TABLE IF NOT EXISTS sources (
           id TEXT PRIMARY KEY, registration TEXT NOT NULL, path TEXT NOT NULL,
           sha256 TEXT, status TEXT NOT NULL, detail TEXT NOT NULL);
-        CREATE TABLE IF NOT EXISTS observations (
-          source_id TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
-          event_key TEXT NOT NULL, payload TEXT NOT NULL,
-          PRIMARY KEY(source_id,event_key));
-        CREATE INDEX IF NOT EXISTS event_lookup ON observations(event_key);
         CREATE TABLE IF NOT EXISTS quota (
           source_id TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
           n INTEGER NOT NULL, at REAL NOT NULL, limit_id TEXT, minutes INTEGER NOT NULL,
           used REAL NOT NULL, resets_at INTEGER NOT NULL, balance TEXT,
           PRIMARY KEY(source_id,n)) WITHOUT ROWID;
-        INSERT OR IGNORE INTO metadata VALUES ('schema_version','1');
+        """ + ";".join(LAYOUT) + f""";
+        INSERT OR IGNORE INTO metadata VALUES ('schema_version','{SCHEMA}');
         COMMIT;
         """)
+
+    def _convert(self, path: Path, say: Callable[[str], None]) -> None:
+        """From JSON payloads to columns, in one transaction: stopped at any moment, nothing changed. Each
+        row is read back and must give its payload byte for byte; one that does not stays as it was."""
+        db, size = self.db, os.path.getsize(path)
+        try:
+            db.execute("PRAGMA secure_delete=OFF")  # On in some builds: the journal would hold the whole old table.
+            db.execute("BEGIN EXCLUSIVE")  # Beside a reader it would wait at every step, not once.
+            if db.execute("SELECT value FROM metadata WHERE key='schema_version'").fetchone()[0] == SCHEMA:
+                db.rollback()  # Another process converted it while this one waited.
+                return
+            say(f"Converting the database ({size / 1e6:,.0f} MB) to this version's smaller layout, once. It can take "
+                "some minutes; earlier versions will not read it.")
+            db.execute("ALTER TABLE observations RENAME TO payloads")
+            db.execute("DROP INDEX IF EXISTS event_lookup")
+            for statement in LAYOUT[:-1]:
+                db.execute(statement)
+            kept = self._convert_rows()
+            if db.execute("SELECT (SELECT count(*) FROM payloads)<>(SELECT count(*) FROM observations)").fetchone()[0]:
+                raise ValueError(f"The conversion would lose events, so nothing was changed: {path}")
+            db.execute("DROP TABLE payloads")
+            db.execute(LAYOUT[-1])
+            db.execute("UPDATE metadata SET value=? WHERE key='schema_version'", (SCHEMA,))
+            db.commit()
+        except sqlite3.OperationalError as exc:
+            if getattr(exc, "sqlite_errorname", "") != "SQLITE_FULL":
+                raise
+            db.rollback()
+            db.execute("SELECT 1 FROM metadata").fetchone()  # What a full disk left half undone is undone here, not by the next reader.
+            raise ValueError(f"No room to convert the database, so nothing was changed: it needs about {size * .6 / 1e6:,.0f} MB "
+                             f"free beside it, and some in the temporary folder: {path}") from exc
+        if kept:
+            say(f"{kept:,} stored events could not be converted and stay as they were.")
+        try:
+            db.execute("VACUUM")
+        except sqlite3.OperationalError as exc:
+            say(f"The database is converted, but the disk space it no longer needs stays in its file, for later use ({exc}).")
+
+    def _convert_rows(self) -> int:
+        """Returns how many stay as they were."""
+        db, kept = self.db, 0
+        numbers: dict[str, dict[str, int]] = defaultdict(dict)  # Per source, its scopes, numbered as replace_source() does.
+        scopes: dict[tuple[str, int], dict] = {}
+        with closing(db.execute("SELECT rowid,source_id,event_key,CAST(payload AS BLOB) FROM payloads ORDER BY rowid")) as payloads:
+            while chunk := payloads.fetchmany(CHUNK):
+                texts, rows = {}, []
+                for rowid, source_id, event_key, payload in chunk:
+                    try:
+                        text = payload.decode()
+                        data = json.loads(text)
+                        if data.keys() - COPY_KEYS != USUAL.keys() or tuple(data["tokens"]) != COUNTS:
+                            data = Event.from_data(data).data()  # Written before the event had all these fields.
+                            text = json.dumps(data)
+                        scope, columns = pack(event_key, data)
+                    except Exception:  # Whatever is wrong with it, the reports that read it will say, as before.
+                        continue
+                    n = numbers[source_id].setdefault(scope, len(numbers[source_id]))
+                    if (source_id, n) not in scopes:
+                        db.execute("INSERT INTO scopes VALUES (?,?,?)", (source_id, n, scope))
+                        scopes.update(self._scopes("WHERE source_id=? AND n=?", source_id, n))
+                    texts[rowid] = text
+                    rows.append((rowid, source_id, event_key, n, *columns))
+                db.executemany(STORE_ROW.replace("(source_id", "(rowid,source_id").replace("(?", "(?,?"), rows)
+                wrong = [rowid for rowid, *row in db.execute(f"SELECT rowid,{COLUMNS} FROM observations WHERE rowid>=?", (chunk[0][0],))
+                         if json.dumps(unpack(scopes, row)) != texts[rowid]]
+                db.executemany("DELETE FROM observations WHERE rowid=?", [(rowid,) for rowid in wrong])
+                whole = [(rowid,) for rowid, *_ in chunk if rowid not in texts] + [(rowid,) for rowid in wrong]
+                db.executemany("INSERT INTO observations(rowid,source_id,event_key,more) "
+                               "SELECT rowid,source_id,event_key,payload FROM payloads WHERE rowid=?", whole)
+                kept += len(whole)
+        return kept
+
+    def _scopes(self, where: str = "", *values) -> dict[tuple[str, int], dict]:
+        return {(source_id, n): {**USUAL, **json.loads(data)}
+                for source_id, n, data in self.db.execute("SELECT source_id,n,data FROM scopes " + where, values)}
 
     def close(self) -> None:
         self.db.close()
@@ -195,12 +335,15 @@ class Store:
             local[(event.key, event.run if claude else "")].append(event)
         runs = Counter(key for key, _ in local)
         observations = []
+        scopes: dict[str, int] = {}
         for (key, run), values in local.items():
             event, issues = reconcile(values, claude)
             for code in issues:
                 where = {"sources": [path]} if code == "speed_geo_mismatch" else {}
                 detail.setdefault("notes" if code in INFORMATIONAL else "issues", []).append({"code": code, "event": key, **where})
-            observations.append((source_id, key if runs[key] == 1 else f"{key}:{run}", json.dumps(event.data(), allow_nan=False)))
+            event_key = key if runs[key] == 1 else f"{key}:{run}"
+            scope, columns = pack(event_key, event.data())
+            observations.append((source_id, event_key, scopes.setdefault(scope, len(scopes)), *columns))
         detail["primary"] = primary
         detail["observations"] = len(observations)
         if "receipt" in detail:
@@ -212,15 +355,13 @@ class Store:
                 {**detail, "sha256": digest}, source, config)
         row = (source_id, registration, path, digest, "imported", json.dumps(detail))
         readings = [(source_id, n, *reading) for n, reading in enumerate(quota)]
-        codex_copies = any(e.origin_keys or e.base_keys for e in events)
 
         def write() -> None:
             self.db.execute("INSERT OR REPLACE INTO sources VALUES (?,?,?,?,?,?)", row)
-            self.db.executemany("INSERT INTO observations VALUES (?,?,?)", observations)
+            self.db.executemany("INSERT INTO scopes VALUES (?,?,?)", [(source_id, n, scope) for scope, n in scopes.items()])
+            self.db.executemany(STORE_ROW, observations)
             self.db.executemany("INSERT INTO quota VALUES (?,?,?,?,?,?,?,?)", readings)
-            if codex_copies:
-                self.db.execute("UPDATE metadata SET value='2' WHERE key='schema_version'")
-        self._store(1 + len(observations) + len(readings), write, registration, path, *(key for _, key, _ in observations))
+        self._store(1 + len(observations) + len(readings), write, registration, path, *(row[1] for row in observations))
 
     def replay_receipts(self, source: dict, config: dict) -> None:
         from .retention import receipt_matches
@@ -256,8 +397,8 @@ class Store:
         detail["receipt"].pop("roots")
         content = hashlib.sha256(json.dumps([digest, status, {k: v for k, v in detail.items() if k not in (
             "read", "primary", "matching_roots", "membership_settings")}]).encode())
-        for rows in ("event_key,payload FROM observations WHERE source_id=? ORDER BY event_key", "* FROM quota WHERE source_id=? ORDER BY n"):
-            for row in self.db.execute(f"SELECT {rows}", (source_id,)):
+        for table, order in (("scopes", "n"), ("observations", "event_key"), ("quota", "n")):
+            for row in self.db.execute(f"SELECT * FROM {table} WHERE source_id=? ORDER BY {order}", (source_id,)):
                 content.update(json.dumps(row).encode())
         return content.hexdigest()
 
@@ -296,11 +437,12 @@ class Store:
 
     def inactive_registrations(self) -> list[dict]:
         active = {s["name"] for s in self.config().get("sources", [])}
-        return [{"registration": name, "captured_files": files, "observations": observations}
-                for name, files, observations in self.db.execute("""
-                    SELECT s.registration,count(DISTINCT s.id),count(o.event_key) FROM sources s
-                    LEFT JOIN observations o ON o.source_id=s.id WHERE s.sha256 IS NOT NULL
-                    GROUP BY s.registration ORDER BY s.registration""") if name not in active]
+        captured = self.db.execute("SELECT registration,count(*) FROM sources WHERE sha256 IS NOT NULL "
+                                   "GROUP BY registration ORDER BY registration").fetchall()
+        return [{"registration": name, "captured_files": files, "observations": self.db.execute(
+                    "SELECT count(*) FROM sources s JOIN observations o ON o.source_id=s.id "
+                    "WHERE s.registration=? AND s.sha256 IS NOT NULL", (name,)).fetchone()[0]}
+                for name, files in captured if name not in active]
 
     def retire_empty(self, registration: str) -> None:
         with self.db:
@@ -401,9 +543,9 @@ class Store:
 
     def _paths(self, key: str, paths: dict[str, str]) -> list[str]:
         # The primary source files of one response, stored under event_key "key" or "key:run".
-        rows = self.db.execute("SELECT source_id,payload FROM observations WHERE event_key=? OR (event_key>? AND event_key<?)",
+        rows = self.db.execute("SELECT source_id,event_key,more FROM observations WHERE event_key=? OR (event_key>? AND event_key<?)",
                                (key, key + ":", key + ";"))
-        return sorted({paths[s] for s, payload in rows if s in paths and json.loads(payload)["key"] == key})
+        return sorted({paths[s] for s, stored, more in rows if s in paths and json.loads(more or "{}").get("key", stored) == key})
 
     def events(self) -> tuple[list[Event], list[dict]]:
         if self._snapshot_active and self._snapshot_events is not None:
@@ -427,9 +569,11 @@ class Store:
         runs: dict[str, set[str]] = defaultdict(set)  # Per source, the runs of its rows.
         spans: dict[str, dict[str, tuple[float, float]]] = defaultdict(dict)  # Per run and source, its first and last row.
         copied_until: dict[str, list[float | None]] = defaultdict(list)  # Per fork file, its copied counters' times.
-        for source_id, payload in self.db.execute("SELECT source_id,payload FROM observations ORDER BY source_id,event_key"):
+        scopes = self._scopes()
+        for row in self.db.execute(f"SELECT {COLUMNS} FROM observations ORDER BY source_id,event_key"):
+            source_id = row[0]
             if source_id in kinds:
-                data = json.loads(payload)
+                data = unpack(scopes, row)
                 if parents and data["run"] in parents:  # Under any kind, as for the keys.
                     seen_parents.add(data["run"])
                 runs[source_id].add(data["run"])

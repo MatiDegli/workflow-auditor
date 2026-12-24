@@ -145,7 +145,7 @@ class ReceiptTests(unittest.TestCase):
         self.assertTrue(self.matches())
         self.assertNotIn('SECRET', json.dumps(receipt))
         self.assertEqual(receipt['roots'], [{'identity': str(self.path), 'resolved': str(self.path), 'type': 'file'}])
-        self.assertEqual(self.store.db.execute("SELECT value FROM metadata WHERE key='schema_version'").fetchone()[0], '1')
+        self.assertEqual(self.store.db.execute("SELECT value FROM metadata WHERE key='schema_version'").fetchone()[0], '3')
 
     def test_02_unrelated_roles(self):
         """Fault: unrelated agent/type overrides invalidate applicable role evidence."""

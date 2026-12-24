@@ -41,7 +41,7 @@ def content(path, order=True):
     with closing(sqlite3.connect(path)) as db:
         assert db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
         tables = [name for name, in db.execute("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")]
-        return {t: sorted(db.execute(f"SELECT {'rowid,' if order and t != 'quota' else ''}* FROM {t}").fetchall()) for t in tables}
+        return {t: sorted(db.execute(f"SELECT {'rowid,' if order and t not in ('scopes', 'quota') else ''}* FROM {t}").fetchall()) for t in tables}
 
 
 def comparable(path):
@@ -362,7 +362,9 @@ class GroupTests(GroupedCase):
             with mock.patch.object(adapters, "repo_fallback", side_effect=adapters.repo_fallback) as look:
                 self.ingest()
             self.assertEqual([c.args[0] for c in look.call_args_list if c.args[0]], [str(home)])
-            self.assertEqual(sorted(json.loads(r[3])["repo"] for r in content(self.db)["observations"]), sorted([repo] * 4 + ["unattributed"] * 2))
+            with closing(sqlite3.connect(self.db)) as db:
+                repos = [r for r, in db.execute("SELECT json_extract(data,'$.repo') FROM observations JOIN scopes USING(source_id) WHERE n=scope")]
+            self.assertEqual(sorted(repos), sorted([repo] * 4 + ["unattributed"] * 2))
             (home / ".git").mkdir(exist_ok=True)
 
 

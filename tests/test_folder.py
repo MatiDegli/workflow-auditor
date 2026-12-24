@@ -272,7 +272,7 @@ class QueryTests(FolderCase):
         """Fault: a newer database reads as broken."""
         self.filled()
         db = self.own / 'history.sqlite'
-        for version, words in (('3', 'A newer version of workflow-auditor wrote this database'),
+        for version, words in (('4', 'A newer version of workflow-auditor wrote this database'),
                                ('other', 'Unsupported database schema')):
             connection = sqlite3.connect(db)
             connection.execute("UPDATE metadata SET value=? WHERE key='schema_version'", (version,))
