@@ -1,4 +1,4 @@
-"""Reproduce the README's agent-hour example with explicitly synthetic own-activity intervals."""
+"""Reproduce the agent-hour example of docs/accounting.md with explicitly synthetic own-activity intervals."""
 from pathlib import Path
 import json
 import tempfile

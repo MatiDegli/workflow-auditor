@@ -1,0 +1,272 @@
+# Commands
+
+What each command prints and how to choose what it covers.
+Commands are written as `python3 audit.py ...`, which runs from a checkout. With the tool installed, write
+`workflow-auditor ...` instead.
+`python3 audit.py COMMAND --help` lists every option.
+
+| Command | What it gives |
+| --- | --- |
+| none | Imports the logs and prints the last 7 days |
+| `init-config`, `ingest` | The sources to read, and the import (see [Reading your logs](sources.md)) |
+| `report` | Totals for any dates and grouping |
+| `series` | The same figures per day; also `1h`, `week` or `month` |
+| `compare` | Two periods side by side |
+| `html` | The visual report, one file |
+| `runs` | The runs with the highest list estimate |
+| `context` | How large the requests are |
+| `categories` | The list estimate split into fresh input, cache and output |
+
+## One command
+
+```bash
+workflow-auditor    # or, from a checkout: python3 audit.py
+```
+
+It imports your Claude Code and Codex logs into `~/.workflow-auditor` and prints the last 7 days, in
+UTC days with today included, by repository, provider and role. An invented example:
+
+```text
+Window      Thu Dec 17 2026 00:00 UTC → Thu Dec 24 2026 00:00 UTC
+Status      ready
+
+Repository   Provider   Role      Events  Agent-h   Input  Output   List USD   List credits
+example-app  anthropic  lead          12      2.0    1.9M   14.4K  1.22–1.51              —
+example-app  anthropic  reviewer       6      1.0  960.0K    7.2K  0.31–0.38              —
+example-app  openai     lead           6      1.0  240.0K    5.4K          —          19.20
+...
+Data: /home/you/.workflow-auditor
+Visual page: workflow-auditor html --output workflow-auditor.html
+All history, by model: workflow-auditor report --group-by repo,model
+```
+
+**The first run reads all your history, so it can take long; a later run reads only the files that
+changed.** On a terminal, stderr shows how many files are done. Ctrl-C keeps the files already imported;
+the report stays `partial` until a run finishes. The first run says on stderr which log folders it
+registered; a usual folder with no log in it is left out, and a later run says when one has logs that
+are not registered. With no log in either folder it exits 1 and creates nothing.
+
+## Quick start with the synthetic example
+
+`examples/history/` holds a small synthetic history: a Claude Code session with one reviewer
+subagent, a Codex rollout and a GLM attempt report, all under the repository name `example-app`.
+
+```bash
+mkdir -p data
+python3 audit.py ingest --config examples/history/sources.json --db data/example.sqlite
+python3 audit.py report --db data/example.sqlite --group-by provider,role --format markdown
+python3 validate_history.py --fixtures examples/history --db data/example.sqlite
+```
+
+Run these from the repository root, since the example's roots are relative to it.
+`validate_history.py` compares a database with frozen references: token sums per case in
+`history-fixtures.json`, and list-price totals in `cost-fixtures.json`. It opens the database
+read-only. It exits 0 when every check passes and no conflict is recorded, 1 when a check fails or
+the snapshot holds conflicts, and 2 when it could not check, naming the fixture file, case and key.
+Use the same script with your own fixtures to guard an accounting history against regressions.
+
+The report, abridged:
+
+```text
+Status: ready_with_missing_metrics. Registered sources only; estimates are not billing.
+Activity method: occupied_request_buckets_v1. Parallel agents add to agent-hours.
+
+| Group                             | Events | Agent-hours | Input tokens | Output tokens | List estimate                                  |
+| --------------------------------- | -----: | ----------: | -----------: | ------------: | ---------------------------------------------- |
+| provider=anthropic, role=lead     |      3 |    0.333333 |        28500 |           680 | USD_list 0.013450–0.013450                     |
+| provider=anthropic, role=reviewer |      2 |    0.166667 |         4500 |           490 | USD_list 0.009340–0.009340                     |
+| provider=openai, role=lead        |      2 |    0.166667 |         2500 |           250 | OpenAI_credits_list_estimate 0.116250–0.116250 |
+| provider=z.ai, role=unknown       |      1 |     unknown |        12000 |           700 | unpriced                                       |
+```
+
+A GLM attempt report holds one total per session and no per-agent activity, so its agent-hours
+stay unknown and the status says so.
+
+## Choosing what a report covers
+
+- Group by repository, provider, model, role, agent or your own task labels.
+- Split any report into hours, days or weeks.
+- Reports offer terminal text, JSON or Markdown.
+
+Dates need an explicit zone: `2026-10-20T07:00:00-03:00` is `2026-10-20T10:00:00Z`. Ranges are
+half-open, `[start, end)`. A detailed token record is placed at its own timestamp; tokens are never
+spread over minutes.
+
+```bash
+# Find the identifiers recorded in a period.
+python3 audit.py report --db data/my-workflow.sqlite --repo my-project \
+  --since 2026-10-20T00:00:00Z --until 2026-10-21T00:00:00Z --group-by agent,role
+
+# One role; repeated filters of the same kind combine with OR.
+python3 audit.py report --db data/my-workflow.sqlite --repo my-project --role reviewer --group-by agent
+
+# One agent and its known descendants.
+python3 audit.py report --db data/my-workflow.sqlite --agent 'claude:SESSION:AGENT' \
+  --descendants --group-by agent,role
+
+# Two periods under the same activity method.
+python3 audit.py compare --db data/my-workflow.sqlite --repo my-project --group-by role \
+  --before-start 2026-10-16T00:00:00Z --before-end 2026-10-18T00:00:00Z \
+  --after-start 2026-10-18T00:00:00Z --after-end 2026-10-20T00:00:00Z --format markdown
+```
+
+Filters of different kinds combine with AND. `--agent` takes a full ID or a `:`-separated suffix;
+use the full ID to avoid matching several instances. `--descendants` walks the **known**
+descendants without repeating nodes; cycles and contradictory parents are reported, and missing
+relations are not reconstructed.
+
+Repository names and roles come from the configuration and the logs: see
+[Repositories and roles](sources.md#repositories-and-roles).
+
+## Output formats
+
+`report`, `series` and `compare` show text on a terminal and JSON when piped or written
+with `--output`.
+Choose explicitly with `--format text`, `json`, `markdown` or `auto` (the default).
+`NO_COLOR=1` disables terminal color. Files use UTF-8 and contain no color codes.
+Exact values and provenance live in JSON; use `--group-by` and filters such as
+`--repo example-app` or `--provider anthropic` for detail.
+
+### The visual report
+
+`html` writes one page with the last 7 and 28 days: agent-hours per day and tool, how many agents worked
+at once in the largest runs, list prices, and where the hours went.
+
+    python3 audit.py html --db data/example.sqlite --output data/report.html --labels examples/history/labels.json
+
+Open the file from disk. It needs no server and no network, and its security policy lets the browser
+make no request. The dates end with the last day that has data, or at `--until`; `--tz` sets the zone of
+the days. Its figures are those of `report`, `series` and `runs` for the same dates; where a figure is
+incomplete, the page says "at least", rounded down, or "unknown". When the totals are withheld, the headline
+and each panel say that they show the known part. The last section says why.
+
+The file holds the names of repositories, custom roles, providers and, with `--labels`, tasks. The switch on
+the page hides those of repositories, roles and tasks, and only on the screen. To share a report, make it with
+`--hide-names`: the file then has none of them, except providers on a short list of public ones. Model
+identifiers stay, and so does the time zone of `--tz`. A name that is a path keeps only its last part, with or
+without the option (`org/model` is not taken for a path, nor is a task's name), and the file holds no run or agent identifier and no
+log text. A new report is readable only by you; one that replaces an
+earlier report keeps its permissions, and any other file is refused. The page's font is Inter, under the SIL
+Open Font License (`workflow_auditor/page/inter/`).
+
+## Task labels
+
+To answer what one task cost, write a labels file of your own (`examples/history/labels.json` is a
+synthetic example) and pass it with `--labels`; `--group-by label` groups by it and `--label NAME`
+keeps one task (NAME must name a label in the file, or be `unlabeled`). The labels file is your own
+configuration, and labels never change totals: they only group and filter.
+
+```bash
+python3 audit.py report --db data/my-workflow.sqlite --labels my-labels.json --group-by label,provider
+```
+
+A label is a `name`, a half-open `[since, until)` window whose timestamps need an explicit offset,
+and optional exact-match lists `repos`, `providers`, `roles`, `agents`, `runs` and `models`. For a
+task that spans several windows (a GLM run in one, two reviewer agents in another, the
+orchestrator's main thread in a third), use `any_of`: a nonempty list of such window-plus-filter
+rules, of which the event must match any one; it cannot be mixed with the flat window and filters.
+A point event matches by its own time, an aggregate only when its whole interval lies inside the
+window, and an event with an unknown time matches none. The first matching label in file order
+wins; an event matching no label is `unlabeled`, a name reserved in any letter case. Assignment
+ignores the report's window and filters, which apply exactly as without `--labels`.
+
+Overlap withholding is decided on the selected events, so `--label A` can show a run that the
+unfiltered report withholds because its aggregate sits under another label. With `--labels`,
+coverage carries the file's SHA-256, per-label event counts over the selection (a label that
+matched nothing still shows, and the counts include rows that overlap withholding keeps out of the
+groups), and the counts of `unlabeled` and multi-matched events; the Markdown report repeats the
+last two in one line.
+
+## Series over calendar periods
+
+```bash
+python3 audit.py series --db data/my-workflow.sqlite --repo my-project \
+  --since 2026-10-20T00:00:00Z --until 2026-10-27T00:00:00Z --every day --tz America/New_York
+```
+
+`series` gives the report's figures for each consecutive period over the range: `--every` takes `day`,
+`week` (Monday 00:00), `month` (the 1st), or `<n>min`/`<n>h` with n dividing 60/24. Boundaries are
+local wall-clock times in `--tz` (an IANA name or a fixed `+HH:MM` / `-HH:MM` offset; write a
+negative offset attached, as in `--tz=-03:00`), so a DST day can be 23 or 25 hours long,
+a repeated local hour is two periods and a skipped one has no period; the first and last period are
+clipped to the range. Each period applies the report's rules unchanged, including withholding
+aggregates that cross a period edge; more than 10,000 periods is refused.
+
+## Runs ranked by list estimate
+
+`runs` ranks the runs of a selection by their known list estimate, per price unit: the total,
+percentiles, the share of the costliest tenth of runs, and the top runs (`--top N`, default 10).
+It writes JSON or Markdown only.
+
+    python3 audit.py runs --db accounting.sqlite --since 2026-10-20T00:00:00Z --top 5 --format markdown
+
+Amounts are known list estimates, not billing. A run with unpriced events is ranked by a lower
+bound. Shares and percentiles bound the true values only when `complete` is true; otherwise they
+are computed from known amounts. `runs` takes no acknowledgments file, so its status is that of
+`report` without one.
+
+## Context size per request
+
+`context` gives the input size of the requests of a selection, per provider, model and size basis:
+the p50, p90 and p99, the maximum, and how many requests are above a threshold (`--threshold N`
+tokens, default 200000). Per price unit it also gives the known list estimate of the requests above
+the threshold and its share of the selection's total. It takes the selection options and `--prices`
+of `runs`, without `--group-by`, and writes JSON or Markdown only.
+
+    python3 audit.py context --db accounting.sqlite --since 2026-10-20T00:00:00Z --format markdown
+
+A request is the word for a sized event: a selected point event with a known input size, above the
+threshold when its input size is greater than the threshold. What one event is depends on the
+adapter (see [Adapters](sources.md#adapters)); `size_basis` (`Basis` in Markdown) is the unit of the event:
+
+- `counter_delta` (Codex): the difference between two readings of a cumulative counter. The first
+  reading of a file carries everything before it, equal readings are skipped, and a lost reading
+  merges two requests. Forks and continued sessions are the exceptions (see [Copied Codex counters](accounting.md#copied-codex-counters)).
+- `response` (Claude): one response. A response whose usage is reported only per iteration is sized
+  as the sum of its iterations.
+- `router_request` (Router): the size comes from `billedInputTokens`, or from `inputTokens` when the
+  row has no `billedInputTokens`.
+
+The percentiles, the maximum and the counts above the threshold of a `counter_delta` group describe
+counter differences, which are requests only if the client wrote one reading per request.
+
+The events of the runs listed in `aggregate_detail_overlaps`, where an aggregate sits beside the
+requests of one provider, run and model, are in neither the sizes nor the totals. Also, selected
+aggregates and point events of unknown input size are left out of the sizes and counted under
+`excluded`. Amounts are known list estimates, not billing, kept apart per price unit. The shares
+bound the true values only when `complete` is true, which asks for a status other than `partial`,
+no unpriced event, no aggregate crossing the selection boundary and nothing under `excluded`;
+otherwise they are lower bounds computed from known amounts.
+
+`complete` is also given at the top level, the same value, so it is there when `totals` is empty.
+
+## List estimate by token category
+
+`categories` splits the list estimate into fresh input, cache reads, cache writes and output, per
+price unit and per provider and model, with each category's tokens and its share of the total. It
+takes the selection options and `--prices` of `runs`, without `--group-by`, and writes JSON or
+Markdown only.
+
+    python3 audit.py categories --db accounting.sqlite --since 2026-10-20T00:00:00Z --format markdown
+
+A range comes from price tiers a record cannot choose between and from cache writes of unknown
+lifetime. `at_min` is the split in the cheapest reading of each event and `at_max` the split in the
+dearest, so the four categories add up to the total's `known_min` and `known_max`; a category's
+`at_min` can exceed its `at_max`, so the two are readings, not a range. In Markdown, a unit whose
+total is a range shows both readings, each with its own share, and the group table prints
+`<at_min> at min, <at_max> at max`.
+
+- Tokens: fresh input is the input total less cache reads and cache writes; cache write tokens
+  include every lifetime (5-minute, 1-hour and unknown); output is the output total as recorded.
+- A share is a fraction from 0 to 1 of the total at the same end (`share_at_min` of `known_min`,
+  `share_at_max` of `known_max`), null when that total is 0. It is not a bound on the true share.
+- Service multipliers are inside each category and apply only to events of the `claude_code`
+  client: `fast` speed doubles the amount and geo `us` multiplies it by 1.1.
+- The sums are exact within `Decimal`'s 28 significant digits, which the price books shipped with
+  the tool (short decimal rates) stay well inside; rates given as long binary floats with very large
+  token counts can differ in the last digit.
+
+Events of the runs listed in `aggregate_detail_overlaps`, known zero usage and events the book
+cannot price are left out; unpriced events are counted. `complete` is true when the status is not
+`partial`, no event is unpriced and no aggregate crosses the selection boundary; otherwise the
+amounts are known amounts only.

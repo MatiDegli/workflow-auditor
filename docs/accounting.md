@@ -1,0 +1,223 @@
+# How the figures are made
+
+What an agent-hour is, how copied history is found, where prices come from, and what a status means.
+
+workflow-auditor is not a continuous collector, a census of every repository on a machine, or a reconciliation
+with invoices or subscription quota. Figures in list-price units are equivalents under a dated
+price book, not money charged.
+
+## Agent-hours
+
+Three agents that each work for one hour make **3 agent-hours**, though one hour of project time
+passes. Intervals of one agent are unioned; distinct agents add up, the parent's own work included;
+a parent that only waits for its children adds nothing. Cost per agent-hour measures intensity, not
+efficiency per result: a slower agent can look cheaper per hour.
+
+There are two methods, and a comparison must use the same one in both periods:
+
+- `--activity buckets`, the default: each timestamp occupies a 600-second UTC bucket. Buckets of
+  one agent are unioned and those of different agents add up, clipped at the window's edges. **It
+  is an approximation**, not measured run time, CPU time or human work. `--bucket-seconds 300` or
+  `900` shows the sensitivity.
+- `--activity observed`: only intervals marked `activity_basis: "own"` in `normalized` input. They
+  must measure the agent's own activity; parent durations that include waiting for children are
+  not imported, and a session's wall-clock span is not read as activity.
+
+A GLM `report.json` or a stream's final `modelUsage` gives token totals but no agent-hours. The
+total and the rates that depend on it are then `null`, and the known subtotal stays available.
+Wall-clock time never fills the gap. An aggregate crossing a window edge is withheld from tokens
+and prices, never prorated. Boundary withholding alone gives `ready_with_missing_metrics`;
+integrity failures still give `partial`. Crossing aggregates contribute only their own evidenced
+activity, clipped to the window. Without usable activity evidence they keep agent-hours, project
+hours and parallelism blank, while known activity subtotals remain visible.
+
+Groups by model, provider, role or repository can share one agent's bucket, so the global summary
+is computed separately; `group_activity_totals_are_additive` says whether the rows may be added.
+
+## Copies of one Claude response
+
+A resumed Claude Code session rewrites earlier responses into its own transcript under its own
+session ID. Copies of one response with the same accounting counters are counted once and given to
+one owner, chosen in this order:
+
+1. The earliest timestamp wins.
+2. On a tie, a tied run that holds everything another tied run holds, and adds only responses at or
+   after that run's latest one, is a copy and drops out.
+3. Among the runs still contending, the one whose own activity began first wins: its earliest
+   response that no other contending run holds.
+4. Last, the smallest attribution tuple wins.
+
+Reassigned copies are reported as `copied_responses_reattributed` and do not lower trust. Copies
+that differ only in a known `speed` or `inference_geo` are kept unpriced and listed under
+`coverage.speed_geo_mismatches`. Any other difference between copies (counters, client, provider,
+model, or attribution outside these rules) is a conflict and makes the report `partial`. A Claude
+row without `message.id` or `requestId` is a `missing_response_identity` issue.
+
+## Copied Codex counters
+
+A rollout can start with a total that another rollout already recorded. In a fork (`forked_from_id`
+in its first `session_meta`), a counter its parent also holds is not counted; only for this
+comparison a null cache write equals 0. In a file whose first total is above that request's
+`last_token_usage`, only the request counts; without a usable `last_token_usage` the whole total
+counts. `coverage.copied_codex_history` and `coverage.continued_codex_sessions` report these for the
+whole database, not only the selection; `input_tokens` is what the copied counters would have added,
+and a first counter above its request adds only the request. A fork with no observation of its
+parent session counts everything and raises `fork_parent_missing`; a continued file whose starting
+counter is not observed raises `counter_base_missing`. Both are source issues.
+
+A database that holds such rows moves to schema version 2, which earlier auditors refuse. Codex files
+are parsed again at the next ingest. A rotated Codex file imported by the earlier adapter cannot be,
+and makes the report `partial` with an adapter-version mismatch, because it may hold copied history.
+A retired Codex file imported by the earlier adapter cannot be restored once its file is gone.
+
+## Prices
+
+The price books ship inside the package, in `workflow_auditor/prices/`. The file `PRICE_BOOK` there
+names the book in force, in one line:
+`prices-YYYYMMDD.json`. That book is a dated list-price book, never updated from the Internet, and
+`init-config` writes `"price_book": "in-force"`, which means that book, looked up at each ingest.
+A configuration written before the books moved there names one at the repository root: set its
+`price_book` to `in-force`.
+Each model in the book names its source and the date its rates were read. A database stores the
+rates it was ingested with, so a new book applies from the next ingest, or at once with `--prices`.
+Moving the pointer to a new book is one line; the tests that pin the rates of the book in force
+(`tests/test_price_book.py`) change with the rates. Earlier books stay for revaluing under them; the
+shipped example uses `prices-20261022.json`, whose date its expected output names.
+`--prices other-book.json` revalues the same selection under another book. The configuration's
+`price_book` and `--prices` both take `in-force`, the bare name of a shipped book
+(`prices-20261022.json`, unless a file of that name is where the path would lead) or a path. Each
+model declares rates per million tokens and a unit; USD and credits are never added together. Models without a
+rate stay unpriced and keep their tokens; GLM has no invented dollar rate. For Claude Code, fast
+mode doubles the rates and `inference_geo: "us"` multiplies them by 1.1. A response with known zero
+usage is priced at 0. CLI-reported cost, list equivalent, billed money and quota deduction are
+separate fields; the last two stay `null`.
+
+When a price book leaves events unpriced, `coverage.unpriced_models` names each provider and model
+with unpriced events, its known token subtotals and the reason; the Markdown report lists the same
+models beside its unpriced-events count. A report made without a price book looked nothing up, so it
+names no models; `summary.unpriced_events` still counts them. A model missing from the price book is
+the usual cause after a new release.
+
+Input totals include fresh, cache-read and cache-write tokens; output totals include reasoning
+when the source reports it. A missing fresh-input or output counter stays unknown rather than zero,
+with one exception: a stream's final `modelUsage` reads absent input, cache-read and cache-write
+counters as 0, and its output still stays unknown. Absent Claude cache-read and cache-write
+counters, in transcripts and GLM attempt reports, also read as 0 (an absent cache write reads as
+the sum of its 5-minute and 1-hour breakdown when that is present), and router rows always carry a
+cache write of 0. Absent Codex counters and router cache reads stay unknown. Context-dependent
+rates, or cache writes without a known TTL, produce a range.
+
+## Coverage and statuses
+
+**Coverage you can check.** Missing folders, unreadable lines and conflicting copies change the
+report's status instead of silently shrinking the totals.
+
+Reports publish coverage, source hashes, missing counters, attribution and conflicts; they never
+include transcript text. Statuses:
+
+- `ready`: the selection has every supported metric within the registered sources.
+- `ready_with_missing_metrics`: some metric is missing, such as activity or a price.
+- `partial`: a source, reconciliation, time or import problem. Known subtotals are shown, and
+  totals and rates that would imply full coverage are withheld, agent-hours, project hours and
+  parallelism included. A problem in a primary source can withhold rates for other selections of
+  the same database; that is a deliberate, conservative choice. Source issues do not when their
+  `when` lies outside the dates (see [Source issues of Claude and Codex files](#source-issues-of-claude-and-codex-files)).
+
+Under a `partial` status, `report` and `series` (text and Markdown) say what withholds the totals:
+
+```text
+Status      partial: complete totals withheld, known subtotals shown
+            1 record in 1 file could not be read (Oct 20 2026 09:55 to Oct 20 2026 10:15 UTC), so
+            some use may be missing, dated later or counted under another model.
+            Nothing to fix; acknowledge it to release the totals (README, "Acknowledging a source
+            issue").
+```
+
+Each cause has its effect ("may be higher", "may be missing", "may be wrong either way") and what to
+do. At most three are shown, then "and N more"; `--format json` lists every issue. The dates run
+from the earliest to the latest the issues can affect, "up to" or "since" when a side is open (no
+date when both are), in UTC or in the zone of `series --tz`. Acknowledged issues and issues outside
+the dates are not causes. Under `ready_with_missing_metrics` the lines name what is missing. The
+Markdown of `runs`, `context` and `categories` points to `report` with the same options.
+
+Queries read one SQLite snapshot, each file's update is transactional, and an interrupted import
+keeps the report `partial`. One importer runs at a time; this is not a concurrent multi-host
+collector. A database written by an earlier version keeps its import-time decisions until it is
+re-imported.
+
+### Source issues of Claude and Codex files
+
+A Codex `token_count` with `info: null` and `rate_limits` is a `missing_counter_identity` issue
+only when model output, or a tool's result, comes before it in the file and no readable counter
+follows it before any counter reset. Otherwise nothing is reported.
+
+An issue can carry `when: [low, high]` in `coverage.source_issues[]`: UTC epoch seconds, inclusive,
+`null` for an open side, estimating when the skipped record could have changed a figure. An issue
+without it can affect any date. It comes from the timestamps around the record, or the file's
+modification time when no event follows, with ten minutes more on each side where those are less
+certain. It is widened when other files hold the same responses, the same run or a fork of it, and
+has no end when the file does not say which Codex session it holds. It
+can miss a line that cannot be read and was written far out of time order, and copies of a response
+that carry different times. An unreadable line does not name its session: in a Claude file that
+holds several, one whose only line was lost is not widened over what it shares.
+
+`report` and `series` withhold totals for an issue unless its `when` lies wholly outside the dates
+of the selection: before `--since`, or at or after `--until`. Each series period is judged by its own
+dates; `runs`, `context`, `categories` and `compare` follow the same rule. Only dates excuse an
+issue: a repository, model or agent filter never does. With `--descendants` every issue counts,
+because a lost record of any date can remove the link that makes an agent a descendant. Issues
+stored by an earlier version get their `when` at the next ingest of their file; those of a file that
+is no longer there stay without it.
+`coverage.source_issues[]` still lists every issue; `coverage.source_issues_outside_selection`, and
+the same field in a series period, counts those outside and is present only above zero.
+
+### Acknowledging a source issue
+
+To accept one skipped-record gap, re-ingest first, then take the source file's SHA-256 and its
+exact stored path, registration, issue code and line. The path, code and line come from
+`coverage.source_issues[]` in the report JSON, where the path is the key `source` and
+`registration` is the configured source's `name`. Report Markdown shows only a count of
+issues, so use the JSON to find them. Supply a separate file per invocation:
+
+```json
+{
+  "schema": "workflow_auditor.acknowledgments.v1",
+  "acknowledgments": [{
+    "registration": "synthetic",
+    "path": "/path/to/synthetic.jsonl",
+    "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    "code": "invalid_json",
+    "line": 2,
+    "reason": "Accepted skipped synthetic record"
+  }]
+}
+```
+
+```bash
+python3 audit.py report --db data/my-workflow.sqlite --acknowledgments my-acknowledgments.json --format markdown
+```
+
+`report` and `series` accept the option; `compare` does not. Configuration is explicit on every
+invocation and is never persisted or discovered. An empty list behaves like omission. Each entry
+acknowledges one exact issue, limited to `invalid_json`, `json_record_not_object`,
+`invalid_accounting_record`, `missing_response_identity`, `missing_counter_identity`,
+`router_request_id_missing`, `fork_parent_missing` and `counter_base_missing`. Reasons are never
+included in reports.
+
+Matching uses the captured database snapshot, without checking live files. If a file grows after
+ingest, its new live hash lapses against the stored snapshot; re-ingestion also lapses an old
+digest while the issue remains. A repaired or absent issue is unmatched (`issue_absent`);
+lapsed and `issue_absent` disclosures show
+`stored_registration` and `stored_sha256`, which can be used to correct the entry. Retained files
+match only when the captured snapshot verifies.
+
+Matched issues remain visible but stop blocking totals. In
+`coverage.acknowledgments.source_issue_counts`, `acknowledged` and `effective_blockers` count only
+issues inside the dates, so `total` is their sum plus those outside; `unknown_usage_accepted` is true
+only when an acknowledged issue is inside. With acknowledgments, `ready` means all
+supported metrics are available subject to the accepted gap; `ready_with_missing_metrics` still has
+metric limits; `partial` still has another integrity blocker. Released totals use unchanged recorded
+amounts, and unknown usage may be missing; after `fork_parent_missing`, copied usage may also be
+counted more than once. Acknowledgments supply no missing counters, prices or activity and do not
+undo boundary withholding. Lapsed or unmatched entries release nothing. Markdown qualifies affected
+statuses and discloses identities and the file digest.

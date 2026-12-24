@@ -1,0 +1,174 @@
+# Reading your logs
+
+How the tool finds logs, what each kind of log gives, and what happens when a file changes or is deleted.
+Commands are written as `python3 audit.py ...`, which runs from a checkout. With the tool installed, write
+`workflow-auditor ...` instead.
+
+## Importing your own logs
+
+`workflow-auditor` alone does the first of these when there are no sources yet, then the other two for
+the last 7 days. Run them apart to edit the sources before importing, or to choose what to report:
+
+```bash
+python3 audit.py init-config
+python3 audit.py ingest
+python3 audit.py report
+```
+
+These use the tool's own folder, `~/.workflow-auditor`. It holds `sources.json`, the configuration
+`init-config` writes, which you may edit (Windows roots, repository aliases, roles, price book), and
+`history.sqlite`, the database `ingest` fills. `WORKFLOW_AUDITOR_HOME` moves the folder: set it to an
+absolute path or one that starts with `~`, and move there everything the folder holds. To back it up,
+copy the whole folder. Do either while no `ingest` is running. To start over or remove your data,
+delete it; the database can keep history whose logs are gone, so that history can be lost.
+`init-config` makes the folder private to you; one that was already there keeps its permissions.
+
+A query or `html` without `--db` reads that database and says which on stderr.
+
+With paths of your own, `init-config` takes `--output`, and `ingest` takes `--config` and `--db`, both
+or neither: a second configuration over one database retires what the first registered.
+
+```bash
+python3 audit.py init-config --output my-sources.json
+python3 audit.py ingest --config my-sources.json --db data/my-workflow.sqlite
+python3 audit.py report --db data/my-workflow.sqlite --group-by repo,provider,role --format markdown
+```
+
+`workflow-auditor` alone does not look for paths of your own: it makes the tool's folder and imports all the
+logs there, into a second database. If you already keep one, go on giving `--config` and `--db`.
+
+`init-config` registers the Claude Code and Codex folders it finds, by default `~/.claude/projects`
+and `~/.codex/sessions`, or `$CLAUDE_CONFIG_DIR/projects` and `$CODEX_HOME/sessions` when those
+variables are set and not empty. It prints what it registered and what it did not find. A folder
+that is not found is left out; when neither is found, both defaults are registered anyway so the
+report shows them missing. A folder that exists but is still empty is registered too, and is
+reported as having no matching files until it fills. Add Windows roots explicitly if clients run
+there; both `C:/Users/...` and `/mnt/c/Users/...` are accepted.
+`ingest` checks the configuration before it creates or opens a database. It reads the sources and
+writes only the chosen database. A root that is missing or first has no matching files is reported
+as partial coverage. Re-importing replaces observations of the same file and deduplicates copies
+by accounting identity.
+
+`ingest`, like the bare command, reads only the files that changed since they were stored. A file
+counts as changed when it was replaced, or its size, modification time or change time differs, or
+those of its `.zst` or its `.meta.json`; when it changed less than two seconds before it was read; and
+when a working folder in it now belongs to another repository. A file that failed, or that was absent
+and came back, is read too. Every file is read once more after a new version of the code that reads
+the logs, of Python (3.13 to 3.14, not 3.14.1 to 3.14.2), or once `.zst` files can be read; a changed
+setting reads again the files of the sources it affects. Prices, roots, patterns and roles in the
+accounting are not such settings. The receipt counts the files read in `imported_files` and the
+others in `unchanged_files`, so `"imported_files": 0` beside it is not a failure.
+`ingest --full` reads every file again. Its receipt shows `unnoticed_changes` only when a file that
+an ordinary `ingest` would have left out was stored differently: that is a fault to report, unless
+another `ingest` with other settings was running.
+
+`report` and `compare` open the database read-only. Keep generated
+databases and reports out of version control; `data/` is ignored for that purpose.
+
+A further source registration inside `sources`:
+
+```json
+{
+  "name": "my-glm-attempts",
+  "kind": "glm_report",
+  "roots": ["/path/to/project/agent-runs"],
+  "pattern": "**/report.json",
+  "rotation_policy": "retain",
+  "repo": "my-project",
+  "provider": "z.ai"
+}
+```
+
+Do not register an aggregate view and the detailed logs of the same run as primary sources. The
+auditor holds back overlaps it can identify by provider, session and model; it cannot find
+duplicates across systems that share no identity. The `router` adapter corroborates by default and
+adds nothing to totals.
+
+## Repositories and roles
+
+`repo_aliases` maps folder prefixes, clones and worktrees included, to stable names; the most
+specific prefix wins. Without an alias or an explicit `repo`, the Git root of the recorded working
+directory is used, and otherwise the repository is `unattributed`.
+
+Roles come from configuration and native metadata only, never from reading prompts. `agent_roles`
+assigns a role by full agent ID. Claude subagent types `reviewer`, `implementer` and `scout` map to
+those roles; `type_roles` maps any other `agentType`. The main session is labelled `lead` by
+structure. `general-purpose` stays `unknown` unless configuration assigns it.
+
+## Adapters
+
+| `kind` | Source | Unit and limits |
+| --- | --- | --- |
+| `claude` | Native JSONL under `.claude/projects`, with the `.meta.json` sidecar | One response. Progressive blocks and copies are merged. Roles from `agentType` or explicit maps. |
+| `codex` | Native rollout JSONL, plain or `.jsonl.zst` | Delta of cumulative counters; keeps the first identity and native parent links. Unresolved counter resets are reported. Copied counters are not counted again. |
+| `glm_report` | `report.json` of registered attempts | Total per session plus attempt start. Distinct resumes are not merged. No per-agent activity. |
+| `claude_stream` | `--output-format stream-json` with `result.modelUsage` | Final total per model, helper models included once. No time detail. |
+| `router` | JSONL of requests with ID and tokens | Corroborating by default, left out of totals; primary only for an exclusive source of known coverage. |
+| `normalized` | JSONL events in the `workflow_auditor.model.Event` schema | Input for explicit measurement and the synthetic demo. |
+
+What counts as one event depends on the adapter and is listed in `event_units`; it is not a plan
+prompt, a tool call or a human turn. Client and provider are kept apart: Codex running GLM is client
+`codex` and provider `z.ai`. The attribution basis (registration, native metadata, or inference from
+the model name) is published; it does not prove which account was billed. The provider of a Codex turn
+is, in this order, the registration's, z.ai when its model starts with `zai-coding/`,
+the last one the rollout's settings records name, the session's, and the one the model's family suggests.
+
+## Compressed Codex rollouts
+
+Codex compresses cold rollouts from `X.jsonl` to `X.jsonl.zst`. Both are forms of one source, named
+`X.jsonl` in receipts, issues and acknowledgments, with the digest and line numbers of the
+uncompressed content, so compressing a rollout changes no figure. Under a `codex` registration the
+pattern also matches the name with `.zst`. When both forms are there the newer one is read, the
+plain one on a tie, and the plain one also when the newer `.zst` fails; the source then carries
+`compressed_form_unreadable`, which makes the report `partial` because figures may have gone down.
+A damaged or truncated `.zst` alone is a failed import that keeps the previous snapshot. Codex
+writes no checksum in its `.zst` files, so some damage passes unnoticed. Without zstd, or with
+`*.zst` excluded, an older plain file beside a newer `.zst` is read, and figures may be lower.
+Without zstd the source then carries `newer_compressed_form_unread`, which makes the report
+`partial` and cannot be acknowledged; an exclusion raises nothing. An
+`exclude` pattern matching `X.jsonl` drops both forms; one matching only the `.zst` name, such as
+`*.zst`, drops that form and retires nothing already captured. Compressing a rollout, or a change in
+either form, makes the next ingest read it again.
+
+Reading `.zst` needs `compression.zstd`, in Python 3.14 when it was built with it. Without it:
+
+- A rollout captured earlier is rotated, as any deleted file; what it gained since the last ingest
+  is not seen.
+- A rollout never captured is counted per registration as `zstd_unavailable`, which makes the report
+  `partial` and cannot be acknowledged. Reports and the ingest receipt say how many. Ingest with
+  Python 3.14, or exclude `*.zst` to leave them out.
+
+The next ingest retires rows where an earlier version imported a `.jsonl.zst` as raw bytes.
+
+Upgrading changes figures: compressed rollouts, left out in silence by earlier versions, now raise
+Codex totals at the next ingest, or make the report `partial` without zstd. A root registered as one
+file, plain or `.zst`, that changes form is not supported.
+
+## Deleted files and retained history
+
+A deleted file keeps counting when its captured receipt and stored observation count verify.
+Each registration's `rotation_policy` defaults to `retain`; `require_present` keeps deletion a
+collection failure. An explicit file root rotates only while its parent folder is present and
+readable. A missing or unhealthy directory remains a collection failure for its own files.
+An emptied folder stops failing with `no_matching_files` only when selected captured history
+qualifies; an empty first import, excluded history or a corrupt receipt cannot qualify.
+Parser and provenance problems keep their trust effects, including after retention. A deleted Codex
+rollout keeps the provider an earlier version gave its turns: with a `zai-coding/` model it is listed as
+`attribution_mismatch`; with settings records that changed the provider nothing shows it, because that
+version did not store them. When the same log is then read from another path it counts once, as an
+`identity_conflict`, and either provider may be the one shown.
+Removing a root from the configuration retires its root failures and failed-import placeholders
+that no remaining root selects. Re-adding a missing root makes its failure visible again.
+A failed import whose file is then deleted stays unavailable while selected. A first-empty folder
+that later goes missing lists both `no_matching_files` and `registered_root_missing`.
+The ingest receipt counts all registered source rows still unavailable after the ingest finishes.
+
+Removed or renamed registrations become inactive: reports disclose their captured files and
+stored observations separately, excluding them from active totals. Removing or renaming a
+registration never migrates its history or silently reactivates it. Restoring its name makes
+the history eligible for the ordinary lifecycle again.
+
+WSL UNC spellings (`\\wsl$\...`, `\\wsl.localhost\...`) are not mapped to POSIX paths.
+Paths under `/mnt/<drive>` are case-folded. In a case-sensitive Windows folder, a deleted explicit
+file stays a collection failure instead of rotating. These rules were checked on Python 3.12.
+From Python 3.13, a pattern ending in `**` also matches files; re-check membership on newer Python.
