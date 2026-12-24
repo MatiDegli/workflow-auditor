@@ -89,6 +89,18 @@ def receipt_matches(snapshot: dict, source: dict, config: dict) -> tuple[bool, s
         return False, 'invalid_receipt'
 
 
+def printable(path: str) -> str:
+    """`path` as the database stores it and a report prints it. A name that is not UTF-8 has lone surrogates,
+    which neither takes: each becomes `%XX`, the byte it stands for (`%uXXXX` for any other), and `%` becomes
+    `%25` there, so two such names stay apart. Any other path is unchanged. A file's id comes from the real name."""
+    try:
+        path.encode()
+        return path
+    except UnicodeEncodeError:
+        return re.sub('[%\ud800-\udfff]', lambda m: f'%{ord(m[0]) & 255:02X}' if m[0] == '%' or '\udc80' <= m[0] <= '\udcff'
+                      else f'%u{ord(m[0]):04X}', path)
+
+
 def logical_path(path: str) -> str:
     # A rollout and its compressed form are one source, named without `.zst`.
     return path.removesuffix('.zst') if path.endswith('.jsonl.zst') else path
@@ -125,7 +137,7 @@ def captured_file(root: dict, snapshot: dict) -> bool:
     return (snapshot.get('sha256') is not None and (snapshot.get('status') != 'retired' or 'membership_exclusion' in snapshot)
             and isinstance(receipt, dict) and isinstance(receipt.get('roots'), list) and any(
         isinstance(r, dict) and r.get('type') == 'file' and isinstance(r.get('identity'), str)
-        and isinstance(r.get('resolved'), str) and lexical(r['resolved']) == lexical(snapshot['path'])
+        and isinstance(r.get('resolved'), str) and lexical(printable(r['resolved'])) == lexical(snapshot['path'])
         and lexical(r['identity']) == root['identity'] for r in receipt['roots']))
 
 

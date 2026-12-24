@@ -322,7 +322,7 @@ class Store:
         for row in self.sources(include_retired=True):
             if row["registration"] != source["name"] or row["id"] in seen:
                 continue
-            sid, path, status = row["id"], row["path"], row["status"]
+            sid, path, status = row["id"], row.get("real_path", row["path"]), row["status"]
             if source["kind"] == "codex" and path.endswith(".jsonl.zst"):
                 # An earlier version's import of raw compressed bytes; the logical path replaces it.
                 changes.append(("UPDATE sources SET status='retired' WHERE id=?", (sid,)))

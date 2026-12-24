@@ -690,6 +690,8 @@ def main(argv: list[str] | None = None) -> int:
             text = as_text(args.command, result, terminal, output)
         else:
             text = markdown(result, given_options(args)) if fmt == "markdown" else json.dumps(result, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
+        # A name from inside a log can hold a lone surrogate: written as `\udXXX`, which JSON reads back.
+        text = text.encode("utf-8", "backslashreplace").decode()
         if output:
             output.write_text(text, encoding="utf-8")
         else:

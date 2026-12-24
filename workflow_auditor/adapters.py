@@ -15,7 +15,7 @@ import time
 from .model import Event, Tokens, identifier, money, number, optional_number, timestamp
 from .quota_readings import QuotaReadings
 from .store import Store
-from .retention import capture, captured_file, parent_directory_present, input_shape, result_shape, root_states, membership, membership_settings, suppress_empty, excluded, logical_path
+from .retention import capture, captured_file, parent_directory_present, input_shape, printable, result_shape, root_states, membership, membership_settings, suppress_empty, excluded, logical_path
 
 # Other agent types map to roles only through config "type_roles".
 ROLES = {"reviewer": "reviewer", "implementer": "implementer", "scout": "scout"}
@@ -734,7 +734,7 @@ def ingest(store: Store, config: dict, progress=None, full: bool = False) -> dic
                 continue
             seen.add(missing_id)
             code = "registered_root_missing" if root["health"] == "missing" else "registered_root_unreadable"
-            store.failed_source(missing_id, source["name"], path, code, primary)
+            store.failed_source(missing_id, source["name"], printable(path), code, primary)
             failed += 1
         with store.grouped():  # Nothing in it reads what it stored; all is stored when it ends.
             for path in paths if progress is None else progress(source, paths):
@@ -770,9 +770,10 @@ def ingest(store: Store, config: dict, progress=None, full: bool = False) -> dic
                         except (OSError, *SHAPE_ERRORS, *decompression_errors()):
                             if physical == forms[-1]:
                                 raise
-                    store.replace_source(source_id, source["name"], str(path), parsed.digest, parsed.events,
+                    store.replace_source(source_id, source["name"], printable(str(path)), parsed.digest, parsed.events,
                                          {"kind": source["kind"], "raw_lines": parsed.raw_lines, "issues": parsed.issues, "receipt": parsed.receipt,
                                           "matching_roots": provenance.get(str(path), []),
+                                          **({"real_path": str(path)} if printable(str(path)) != str(path) else {}),
                                           **({"codex_copy": parsed.codex_copy} if parsed.codex_copy else {}),
                                           "membership_settings": membership_settings(source),
                                           "role_metadata": "sidecar agentType or explicit configuration", "bytes": before.st_size,
@@ -781,7 +782,7 @@ def ingest(store: Store, config: dict, progress=None, full: bool = False) -> dic
                     if skipped:
                         again.append((path, files, source_id, stored))
                 except (OSError, *SHAPE_ERRORS, *decompression_errors()) as exc:
-                    store.failed_source(source_id, source["name"], str(path), "source_import_failed:" + type(exc).__name__, primary)
+                    store.failed_source(source_id, source["name"], printable(str(path)), "source_import_failed:" + type(exc).__name__, primary)
                     if source_id in known and known[source_id]["status"] == "retired" and known[source_id]["sha256"] is not None:
                         seen.discard(source_id)
                         failed_imports.add(source_id)
