@@ -1,6 +1,6 @@
 """The dated price book that init-config registers: what it keeps, what it cites and what it must equal."""
 from decimal import Decimal
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import closing, redirect_stderr, redirect_stdout
 from pathlib import Path
 import io
 import json
@@ -249,7 +249,7 @@ class PointerTests(unittest.TestCase):
                                   cwd=copy, capture_output=True, text=True)
             self.assertEqual(done.returncode, 0, done.stderr)
             self.assertEqual(done.stdout.splitlines()[0], f'prices-{date}.json')
-            with sqlite3.connect(copy / 'db.sqlite') as db:
+            with closing(sqlite3.connect(copy / 'db.sqlite')) as db:
                 stored = '\n'.join(db.iterdump())
             self.assertIn(date, stored)
 
@@ -316,7 +316,7 @@ class ResolverTests(unittest.TestCase):
                 code, err = self.command('ingest', '--config', str(folder / 'config.json'), '--db', str(db))
             if code:
                 return code, err
-            with sqlite3.connect(db) as stored:
+            with closing(sqlite3.connect(db)) as stored:  # Or its warning lands in a later `err`.
                 return code, '\n'.join(stored.iterdump())
 
         for where, value in ((folder, 'mine.json'), (home, '~/mine.json')):
