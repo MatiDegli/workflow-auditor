@@ -11,9 +11,10 @@ import re
 import shutil
 import sqlite3
 import sys
+import time
 
 from .adapters import ingest, local_path, validate_config
-from . import __url__, __version__, folder, progress
+from . import __url__, __version__, folder, progress, quota
 from .acknowledgments import parse_acknowledgments
 from .labels import read_labels
 from .model import timestamp
@@ -611,6 +612,7 @@ def main(argv: list[str] | None = None) -> int:
     page.add_argument("--labels", type=Path, help="Per-user task labels file; its names become the titles of the runs")
     page.add_argument("--acknowledgments", type=Path, help="Explicit source-issue acknowledgments file")
     page.add_argument("--hide-names", action="store_true", help="Leave the names of repositories, tasks, custom roles and private providers out of the file; model names stay")
+    quota.options(commands.add_parser("quota", help="How much of Codex's limits is used, and at what pace"), DB_HELP)
     args = parser.parse_args(argv)
     store, default_db = None, None
     try:
@@ -638,11 +640,18 @@ def main(argv: list[str] | None = None) -> int:
                 config_path = folder.present(folder.sources_file(), "sources", "init-config")
                 db = folder.database()
             result = import_logs(db, ingest_config(config_path), args.full)
+        elif args.command == "quota" and (args.live or args.sessions or args.margin is not None):
+            return quota.live(args, next(root for kind, _, root in usual_folders() if kind == "codex"), time.time())
         else:
             db = args.db
             if db is None:
                 first = "ingest" if os.path.lexists(folder.sources_file()) else "init-config, then ingest,"
                 db = default_db = folder.present(folder.database(), "database", first)
+            if args.command == "quota":
+                store = Store(db, readonly=True)
+                code = quota.from_database(args, store, time.time())
+                name_database(default_db)
+                return code
             if args.command == "html":
                 check_output(args.output)  # Before the work, and again when writing.
             else:

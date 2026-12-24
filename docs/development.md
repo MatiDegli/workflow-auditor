@@ -62,7 +62,7 @@ Delivered: rotation retention with verified receipts, emptied-folder suppression
 disclosure, coverage gaps judged by the dates of a report, an installable package and the visual report.
 
 Out of scope for now: continuous capture, balance and invoice reconciliation, automatic joins
-between clients without shared IDs, accepted outcomes, quota accounting and a web dashboard.
+between clients without shared IDs, accepted outcomes and a web dashboard.
 
 Planned, roughly in this order:
 

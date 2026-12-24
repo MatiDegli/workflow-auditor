@@ -553,6 +553,9 @@ def parse(path: Path, source: dict, config: dict, folder: Callable[[str | None],
                     issue["when"][0] = None
             if not events and isinstance(meta, dict) and meta.get("id"):
                 codex_copy["run"] = str(meta["id"])
+    if (kind == "codex" and not events and isinstance(meta, dict) and isinstance(meta.get("forked_from_id"), str)
+            and meta["forked_from_id"] != meta.get("id")):
+        codex_copy["fork"] = True  # Its readings of the limits can be copied; `parent` is for the usage it may repeat.
     return finish(events, issues, digest.hexdigest(), last_line)
 
 
