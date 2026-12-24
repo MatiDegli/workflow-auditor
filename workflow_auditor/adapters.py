@@ -18,6 +18,7 @@ ROLES = {"reviewer": "reviewer", "implementer": "implementer", "scout": "scout"}
 # Errors from unexpected record shapes. They are recorded per row or per file; anything else
 # (database errors, defects) escapes and leaves the import visibly "running".
 SHAPE_ERRORS = (ValueError, TypeError, KeyError, AttributeError, IndexError)
+PROVIDER_IDS = {"zai-coding": "z.ai", "zai": "z.ai"}  # Ids that clients give a provider.
 CODEX_COUNTS = ("input_tokens", "cached_input_tokens", "cache_write_input_tokens",
                 "output_tokens", "reasoning_output_tokens")
 # Seconds added to each side of a dated issue: always for Claude, whose records can change an event
@@ -83,13 +84,21 @@ def repo_fallback(cwd: str | None) -> str:
 
 
 def provider(model: str, source: dict, recorded: str | None = None) -> tuple[str, str]:
+    """The provider of one event and its basis. Nearest first: the registration; for Codex, the prefix
+    `zai-coding/` of the turn's model; what the client recorded, for Codex the last settings record
+    before the turn's usage and, without one, the session; the model's family.
+    The prefix goes before the record because Codex cannot change provider while it runs: behind one
+    endpoint that serves several, every record keeps naming the session's. Other prefixes say nothing:
+    a gateway names its models `zai/glm-4.6` too, and there the record is right."""
     if source.get("provider"):
         return source["provider"], "registration"
+    named = "z.ai" if source.get("kind") == "codex" and model.startswith("zai-coding/") else None
     if recorded:
-        return {"zai-coding": "z.ai", "zai": "z.ai"}.get(recorded, recorded), "client_recorded"
+        known = PROVIDER_IDS.get(recorded, recorded)
+        return (named, "model_prefix") if named and named != known else (known, "client_recorded")
     if model.startswith("claude-"):
         return "anthropic", "model_family_inference"
-    if "glm-" in model:
+    if named or "glm-" in model:
         return "z.ai", "model_family_inference"
     if model.startswith("gpt-"):
         return "openai", "model_family_inference"
@@ -312,6 +321,9 @@ def parse(path: Path, source: dict, config: dict) -> Parsed:
     settings: dict = {}
     codex_copy: dict = {}
     meta_line = 0
+    # Codex: the provider of the last settings record, and whether the file may hold another thread's records.
+    settings_provider: str | None = None
+    inherited = False
     # What dating the issues needs: raw timestamps by line, and the lines that gave an event or a model.
     stamps: dict[int, object] = {}
     yields: list[int] = []
@@ -394,6 +406,8 @@ def parse(path: Path, source: dict, config: dict) -> Parsed:
                 payload = row.get("payload") or {}
                 if row.get("type") == "session_meta" and not meta:
                     meta, meta_line = payload, line
+                if row.get("type") == "session_meta" and isinstance(payload, dict) and isinstance(meta, dict):
+                    inherited = inherited or bool(payload.get("forked_from_id")) or payload.get("id") != meta.get("id")
                 if row.get("type") == "turn_context" and payload.get("model"):
                     model = str(payload["model"])
                     contexts.append(line)
@@ -401,6 +415,12 @@ def parse(path: Path, source: dict, config: dict) -> Parsed:
                 if row.get("type") == "response_item" and not (isinstance(payload, dict) and payload.get("type") == "message"
                                                              and payload.get("role") in ("user", "system", "developer")):
                     output = True
+                if row.get("type") == "event_msg" and payload.get("type") == "thread_settings_applied":
+                    # Older records name no thread: in a fork one may be the parent's, and its own may be missing.
+                    applied = payload.get("thread_settings")
+                    value = applied.get("model_provider_id") if isinstance(applied, dict) else None
+                    if value and isinstance(value, str) and (payload.get("thread_id") or not inherited):
+                        settings_provider = value
                 if row.get("type") != "event_msg" or payload.get("type") != "token_count":
                     continue
                 if "info" in payload and payload["info"] is None and isinstance(payload.get("rate_limits"), dict):
@@ -430,9 +450,13 @@ def parse(path: Path, source: dict, config: dict) -> Parsed:
                 parent_id = parent_source.get("subagent", {}).get("thread_spawn", {}).get("parent_thread_id") if isinstance(parent_source, dict) else None
                 agent = f"codex:{sid}"
                 role, role_basis = role_name(agent, None, not parent_id, source, config)
-                prov, basis = provider(model, source, meta.get("model_provider"))
+                recorded = meta.get("model_provider")
+                # A record that names the same provider changes nothing, the published basis included.
+                if settings_provider and provider(model, source, settings_provider)[0] != provider(model, source, recorded)[0]:
+                    recorded = settings_provider
+                prov, basis = provider(model, source, recorded)
                 attribution.of(cwd=meta.get("cwd"), model=model,
-                               recorded=meta.get("model_provider"), native=sid, agent=agent, root=not parent_id)
+                               recorded=recorded, native=sid, agent=agent, root=not parent_id)
                 forked = meta.get("forked_from_id")
                 forked = forked if isinstance(forked, str) and forked != sid else None
                 origin_keys = counter_keys(forked, vector) if forked else ()

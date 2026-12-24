@@ -421,7 +421,9 @@ is computed separately; `group_activity_totals_are_additive` says whether the ro
 What counts as one event depends on the adapter and is listed in `event_units`; it is not a plan
 prompt, a tool call or a human turn. Client and provider are kept apart: Codex running GLM is client
 `codex` and provider `z.ai`. The attribution basis (registration, native metadata, or inference from
-the model name) is published; it does not prove which account was billed.
+the model name) is published; it does not prove which account was billed. The provider of a Codex turn
+is, in this order, the registration's, z.ai when its model starts with `zai-coding/`,
+the last one the rollout's settings records name, the session's, and the one the model's family suggests.
 
 ### Source issues of Claude and Codex files
 
@@ -645,7 +647,11 @@ collection failure. An explicit file root rotates only while its parent folder i
 readable. A missing or unhealthy directory remains a collection failure for its own files.
 An emptied folder stops failing with `no_matching_files` only when selected captured history
 qualifies; an empty first import, excluded history or a corrupt receipt cannot qualify.
-Parser and provenance problems keep their trust effects, including after retention.
+Parser and provenance problems keep their trust effects, including after retention. A deleted Codex
+rollout keeps the provider an earlier version gave its turns: with a `zai-coding/` model it is listed as
+`attribution_mismatch`; with settings records that changed the provider nothing shows it, because that
+version did not store them. When the same log is then read from another path it counts once, as an
+`identity_conflict`, and either provider may be the one shown.
 Removing a root from the configuration retires its root failures and failed-import placeholders
 that no remaining root selects. Re-adding a missing root makes its failure visible again.
 A failed import whose file is then deleted stays unavailable while selected. A first-empty folder
