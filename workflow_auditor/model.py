@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, replace
+from dataclasses import dataclass, replace
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 import hashlib
@@ -76,6 +76,9 @@ class Tokens:
         return self.input_total - self.cache_read - self.cache_write  # type: ignore[operator]
 
 
+OPTIONAL = ("origin_keys", "base_keys", "unclear_until", "shell_until")  # Absent from Event.data() when empty.
+
+
 @dataclass(frozen=True, slots=True)
 class Event:
     key: str
@@ -104,6 +107,10 @@ class Event:
     # Codex copied counters: the keys this counter, or its file's starting counter, can have elsewhere.
     origin_keys: tuple[str, ...] = ()
     base_keys: tuple[str, ...] = ()
+    # Activity "native", from the times of the log's records. Until when a tool ran after activity_end: one over
+    # the limit of a tool, whose rest may be a person's; and a command that slept or polled.
+    unclear_until: float | None = None
+    shell_until: float | None = None
 
     def __post_init__(self) -> None:
         identities = (self.key, self.client, self.provider, self.provider_basis, self.model,
@@ -121,14 +128,20 @@ class Event:
             raise ValueError("Reversed event interval")
         if (self.activity_start is None) != (self.activity_end is None):
             raise ValueError("Activity requires both endpoints")
-        if self.activity_start is not None and self.activity_end <= self.activity_start:
+        if self.activity_start is not None and self.activity_end <= self.activity_start and not (
+                self.activity_basis == "native" and self.activity_end == self.activity_start):  # Recorded so.
             raise ValueError("Empty/reversed activity interval")
+        for value in (self.unclear_until, self.shell_until):
+            if value is not None and not (self.activity_basis == "native" and self.activity_end is not None
+                                          and type(value) in (int, float) and self.activity_end < value < math.inf):
+                raise ValueError("A time after the activity needs a native interval that ends before it")
         object.__setattr__(self, "cli_usd", money(self.cli_usd))
 
     def data(self) -> dict:
-        data = asdict(self)
-        for name in ("origin_keys", "base_keys"):
-            if not data[name]:  # Left out so that other stored rows keep their bytes.
+        data = {name: getattr(self, name) for name in self.__dataclass_fields__}  # As asdict(), in half the time.
+        data["tokens"] = {name: getattr(self.tokens, name) for name in self.tokens.__dataclass_fields__}
+        for name in OPTIONAL:
+            if data[name] in (None, ()):  # Left out so that other stored rows keep their bytes.
                 del data[name]
         return data
 
@@ -146,11 +159,27 @@ class Event:
 # speed_geo_mismatch changes a total: its event is unpriced.
 INFORMATIONAL = frozenset({"copied_response_reattributed", "speed_geo_mismatch"})
 ATTRIBUTION = ("repo", "run", "agent", "parent", "role")
-INTERVALS = ("start", "end", "activity_start", "activity_end", "activity_basis")
-OWNED = ATTRIBUTION + ("role_basis", "at") + INTERVALS
+NATIVE = ("activity_start", "activity_end", "activity_basis", "unclear_until", "shell_until")
+OWNED = ATTRIBUTION + ("role_basis", "at", "start", "end") + NATIVE
 PRICED_FIELDS = ("input_total", "cache_read", "cache_write", "output_total")
 SERVICE = ("speed", "geo")  # Claude service options that change the price.
 MISMATCH = "mismatch"  # Copies disagree on a known speed or geo: the price is unknown.
+
+
+def given_intervals(event: Event) -> tuple:
+    """The intervals that copies must share. A native one tells how far its file had got when it was copied."""
+    if event.activity_basis == "native":
+        return event.start, event.end, None, None, None
+    return event.start, event.end, event.activity_start, event.activity_end, event.activity_basis
+
+
+def furthest(events: list[Event], owner: Event) -> Event:
+    """Of the copies in the owner's run that began before its time, the one whose native times get furthest, or the owner."""
+    if owner.at is None or owner.activity_basis not in (None, "native"):
+        return owner
+    native = [e for e in events if e.activity_basis == "native" and e.run == owner.run and e.activity_start <= owner.at]
+    return max(native, default=owner, key=lambda e: (
+        e.activity_end, e.shell_until or e.activity_end, e.unclear_until or e.activity_end, -e.activity_start))
 
 
 def reconcile(events: list[Event], copies: bool = False,
@@ -158,7 +187,8 @@ def reconcile(events: list[Event], copies: bool = False,
               copied: Callable[[str, str], bool] | None = None) -> tuple[Event, list[str]]:
     """One request, potentially observed progressively and in several copied files.
 
-    One observation owns the request: its time, attribution and intervals. Usage comes from the most
+    One observation owns the request: its time, attribution and intervals; native activity is that of the
+    copy in the owner's run that gets furthest, and never a conflict. Usage comes from the most
     complete cumulative observation. copies says every observation comes from Claude transcripts,
     where resumed sessions re-stamp copied responses with their own session: there a differing
     attribution of point events is informational when the priced counters match or run, agent and
@@ -194,7 +224,7 @@ def reconcile(events: list[Event], copies: bool = False,
             own[run] = start
     ordered = sorted(events, key=lambda e: (*when(e), e.run in copier, e.run not in own, own.get(e.run, 0.0),
                                             e.run, e.agent or "", e.repo, e.parent or "", e.role, e.role_basis,
-                                            *(repr(getattr(e, k)) for k in INTERVALS)))
+                                            *map(repr, given_intervals(e))))
     owner = usage = ordered[0]
     issues: list[str] = []
     service = {k: getattr(owner, k) for k in SERVICE}
@@ -216,7 +246,7 @@ def reconcile(events: list[Event], copies: bool = False,
                 if service[k] != "unknown" or value == MISMATCH:
                     issues.append("speed_geo_mismatch")
                 service[k] = value if service[k] == "unknown" else MISMATCH
-        if any(getattr(new, k) != getattr(owner, k) for k in ATTRIBUTION + INTERVALS):
+        if any(getattr(new, k) != getattr(owner, k) for k in ATTRIBUTION) or given_intervals(new) != given_intervals(owner):
             copy = copies and owner.time_kind == new.time_kind == "point" and (
                 all(getattr(new.tokens, f) == getattr(owner.tokens, f) for f in PRICED_FIELDS) or
                 all(getattr(new, k) == getattr(owner, k) for k in ("run", "agent", "parent")))
@@ -224,6 +254,9 @@ def reconcile(events: list[Event], copies: bool = False,
     chosen = usage if usage is owner else replace(usage, **{k: getattr(owner, k) for k in OWNED})
     if any(getattr(chosen, k) != v for k, v in service.items()):
         chosen = replace(chosen, **service)
+    reached = furthest(events, owner)
+    if reached is not owner:
+        chosen = replace(chosen, **{k: getattr(reached, k) for k in NATIVE})
     return chosen, sorted(set(issues))
 
 

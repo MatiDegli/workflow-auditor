@@ -29,6 +29,20 @@ CODEX_COUNTS = ("input_tokens", "cached_input_tokens", "cache_write_input_tokens
 # beyond their neighbours, where the end of the file bounds the window, and for a record without a
 # time of its own, which may have been written a little out of order.
 WHEN_MARGIN = 600
+# Native activity, in seconds: the most that a tool counts, since the rest may be a person who has not answered,
+# and the most that a response counts before its last block.
+TOOL_LIMIT, MODEL_LIMIT = 600, 3600
+# Tools that only wait for other agents or for a person. See also waits().
+WAITS = {"Agent", "Task", "TaskOutput", "AgentOutputTool", "AskUserQuestion", "ExitPlanMode", "Sleep",
+         "wait_agent", "request_user_input", "sleep"}
+CODEX_SHELLS = {"shell", "local_shell", "container.exec", "shell_command", "exec_command", "unified_exec", "exec"}
+# What a command, or a script of Codex's `exec`, runs to sleep or to poll. Not the shell's own `wait`: the jobs it
+# waits for are of the same command. A script holds its commands as strings, so a quote can have a backslash, and
+# a command can be a list. The gaps have a limit, or one long line would take seconds.
+SLEEPS = re.compile(r"""(?<![\w-])sleep(?:[ \t]+|\\?["'],\s*)\\?["']?(?:\.?[\d${]|infinity\b)|\btail\s[^|;&\n]{0,300}--pid"""
+                    r"""|\bgh\s+(?:(?:-R|--repo)[ =]\S{1,200}\s+)?(?:run\s+watch|pr\s+checks\s[^|;&\n]{0,300}--watch)\b"""
+                    r"""|\binotifywait\b|wait_agent["'\]]*\s*\(""")
+SLEEP_WORDS = ("sleep", "--pid", "watch", "inotifywait", "wait_agent")  # One is in all that it finds: ten times faster.
 
 
 def zstd_module():
@@ -296,6 +310,128 @@ def date_issues(issues: list[dict], stamps: dict[int, object], yields: list[int]
         issue["when"] = [None if low is None else low - margin, None if unnamed else high + margin]
 
 
+def waits(name: str, given: str = "") -> bool:
+    """Codex's `wait` was the first name of `wait_agent`; the one that names a cell follows a command that runs."""
+    return name in WAITS or name == "wait" and "cell_id" not in given
+
+
+def sleeps(command: str) -> bool:
+    """The whole command counts as a wait. Codex's arguments are JSON in a string: a new line is written `\\n`, a tab `\\t`."""
+    return any(word in command for word in SLEEP_WORDS) and SLEEPS.search(command.replace("\\n", "\n").replace("\\t", "\t")) is not None
+
+
+@dataclass(slots=True)
+class Response:
+    """When one answer of the model worked. Times only: never a command, nor what matched in it."""
+    asked: float  # The latest input before it.
+    first: float
+    last: float
+    calls: list[list] = field(default_factory=list)  # Of each tool: called, returned or None, whether it sleeps.
+
+    def activity(self) -> dict:
+        """The event's native fields: one interval, from the input to the last block or to the end of its tools."""
+        end = unclear = shell = self.last
+        for called, returned, asleep in self.calls:
+            if returned is None:
+                continue
+            if asleep:
+                shell = max(shell, returned)
+            else:
+                end, unclear = max(end, min(returned, called + TOOL_LIMIT)), max(unclear, returned)
+        start = max(min(self.asked, self.first), self.last - MODEL_LIMIT)
+        return {"activity_start": start, "activity_end": end, "activity_basis": "native",
+                "unclear_until": unclear if unclear > end else None, "shell_until": shell if shell > end else None}
+
+
+class Responses:
+    """The responses of one file, by agent. Records can be out of order, so times are compared, never places."""
+
+    def __init__(self) -> None:
+        self.asked: dict[str, float] = {}  # Per agent, the latest input that no response has answered.
+        self.found: dict[tuple, Response] = {}
+        self.calls: dict[tuple, list] = {}
+        self.inputs = 0  # Codex: what comes between two of them is one response.
+        self.latest: Response | None = None
+        self.events: list[tuple[int, Response]] = []
+
+    def input(self, agent: str, at: float) -> None:
+        self.asked[agent] = max(at, self.asked.get(agent, at))
+
+    def block(self, agent: str, name: object, at: float) -> Response:
+        response = self.found.get((agent, name))
+        if response is None:
+            response = self.found[agent, name] = Response(self.asked.pop(agent, at), at, at)
+        response.first, response.last = min(response.first, at), max(response.last, at)
+        return response
+
+    def call(self, response: Response, agent: str, call_id: object, at: float, asleep: bool) -> None:
+        if isinstance(call_id, str):
+            response.calls.append(self.calls.setdefault((agent, call_id), [at, None, asleep]))
+
+    def result(self, agent: str, call_id: object, at: float) -> None:
+        call = self.calls.get((agent, call_id)) if isinstance(call_id, str) else None
+        if call and call[1] is None:
+            call[1] = at
+
+    def claude_input(self, agent: str, row: dict) -> None:
+        at = recorded_time(row.get("timestamp"))
+        if at is not None:
+            self.input(agent, at)
+            for block in content_blocks(row, "tool_result"):
+                self.result(agent, block.get("tool_use_id"), at)
+
+    def claude_block(self, event: Event, index: int, row: dict) -> None:
+        if event.at is None:
+            return
+        known = len(self.found)
+        response = self.block(event.agent, event.key, event.at)
+        if len(self.found) > known:
+            self.events.append((index, response))
+        for block in content_blocks(row, "tool_use"):
+            if not waits(str(block.get("name"))):
+                given = block.get("input")
+                command = given.get("command") if isinstance(given, dict) else None
+                self.call(response, event.agent, block.get("id"), event.at, isinstance(command, str) and sleeps(command))
+
+    def codex_item(self, payload: object, at: float | None) -> None:
+        if at is None or not isinstance(payload, dict):
+            self.latest = None  # Its counter must not take the times of an earlier response.
+            return
+        kind, call_id = str(payload.get("type")), payload.get("call_id")
+        if kind.endswith("_output") or kind.endswith("message") and payload.get("role") != "assistant":
+            self.inputs += 1
+            self.input("", at)
+            self.result("", call_id, at)
+            return
+        self.latest = self.block("", self.inputs, at)
+        if kind.endswith("_call"):
+            name = str(payload.get("name") or kind.removesuffix("_call"))
+            given = payload.get("arguments") or payload.get("input") or payload.get("action")
+            given = given if isinstance(given, str) else json.dumps(given)
+            if not waits(name, given):
+                self.call(self.latest, "", call_id, at, name in CODEX_SHELLS and sleeps(given))
+
+    def date(self, events: list[Event]) -> None:
+        """Give each response's activity to its event: of Claude's, which has one for each block, to the first read."""
+        for index, response in self.events:
+            for name, value in response.activity().items():  # Nobody else has the event yet; replace() costs 8% of a parse.
+                object.__setattr__(events[index], name, value)
+
+
+def claude_file_agent(path: Path) -> tuple[str, str]:
+    """The session and the agent of a Claude file, for its records that do not say theirs."""
+    if path.stem.startswith("agent-"):
+        return path.parent.parent.name, path.stem.removeprefix("agent-")
+    return path.stem, "main"
+
+
+def content_blocks(row: dict, kind: str) -> list[dict]:
+    """The blocks of one kind in a Claude record; none when it has another shape."""
+    message = row.get("message")
+    content = message.get("content") if isinstance(message, dict) else None
+    return [b for b in content if isinstance(b, dict) and b.get("type") == kind] if isinstance(content, list) else []
+
+
 def read_jsonl(path: Path, issues: list[dict], digest: object, codex: bool = False) -> Iterator[tuple[int, dict]]:
     # Digest and line numbers are those of the uncompressed content.
     zstd = zstd_module() if codex and path.name.endswith(".jsonl.zst") else None
@@ -343,6 +479,8 @@ def parse(path: Path, source: dict, config: dict, folder: Callable[[str | None],
     output = False
     awaiting: list[int] = []
     excused: set[int] = set()
+    responses = Responses()
+    file_sid, file_aid = claude_file_agent(path)
     if kind == "claude":
         sidecar = path.with_suffix(".meta.json")
         if sidecar.is_file():
@@ -384,9 +522,7 @@ def parse(path: Path, source: dict, config: dict, folder: Callable[[str | None],
                 if row.get("session_id") and not row.get("timestamp"):
                     issues.append({"code": "stream_requires_claude_stream_adapter", "line": line})
                     continue
-                fallback_sid = path.parent.parent.name if path.stem.startswith("agent-") else path.stem
-                sid = str(row.get("sessionId") or fallback_sid)
-                aid = row.get("agentId") or (path.stem.removeprefix("agent-") if path.stem.startswith("agent-") else "main")
+                sid, aid = str(row.get("sessionId") or file_sid), row.get("agentId") or file_aid
                 if aid in source.get("exclude_agents", []):
                     attribution.of(cwd=row.get("cwd"), model=str(msg.get("model") or "unknown"),
                                    native=aid, agent=f"claude:{sid}:{aid}",
@@ -413,12 +549,18 @@ def parse(path: Path, source: dict, config: dict, folder: Callable[[str | None],
                                     speed=service_option(usage.get("speed"), "standard"),
                                     geo=service_option(usage.get("inference_geo"), "global")))
                 yields.append(line)
+                responses.claude_block(events[-1], len(events) - 1, row)
+            elif kind == "claude" and row.get("type") in ("user", "attachment"):
+                responses.claude_input(f"claude:{row.get('sessionId') or file_sid}:{row.get('agentId') or file_aid}", row)
             elif kind == "codex":
                 payload = row.get("payload") or {}
                 if row.get("type") == "session_meta" and not meta:
                     meta, meta_line = payload, line
                 if row.get("type") == "session_meta" and isinstance(payload, dict) and isinstance(meta, dict):
                     inherited = inherited or bool(payload.get("forked_from_id")) or payload.get("id") != meta.get("id")
+                if row.get("type") == "turn_context":
+                    responses.inputs += 1  # A turn may have no input of its own; the time of one before it is kept.
+                    responses.latest = None  # One cut off before its counter must not lend its times to the next.
                 if row.get("type") == "turn_context" and payload.get("model"):
                     model = str(payload["model"])
                     contexts.append(line)
@@ -426,6 +568,8 @@ def parse(path: Path, source: dict, config: dict, folder: Callable[[str | None],
                 if row.get("type") == "response_item" and not (isinstance(payload, dict) and payload.get("type") == "message"
                                                              and payload.get("role") in ("user", "system", "developer")):
                     output = True
+                if row.get("type") == "response_item":
+                    responses.codex_item(payload, recorded_time(row.get("timestamp")))
                 if row.get("type") == "event_msg" and payload.get("type") == "thread_settings_applied":
                     # Older records name no thread: in a fork one may be the parent's, and its own may be missing.
                     applied = payload.get("thread_settings")
@@ -486,6 +630,9 @@ def parse(path: Path, source: dict, config: dict, folder: Callable[[str | None],
                                     codex_tokens(delta), "point", at=timestamp(row.get("timestamp")), unit="counter_delta",
                                     origin_keys=origin_keys, base_keys=base_keys))
                 yields.append(line)
+                if responses.latest:  # Before or after the results of its tools, as the version of Codex writes it.
+                    responses.events.append((len(events) - 1, responses.latest))
+                    responses.latest = None  # A later counter without items of its own is not of this response.
                 excused.update(awaiting)
                 if forked:
                     codex_copy.update(parent=forked, meta_line=meta_line)
@@ -519,6 +666,7 @@ def parse(path: Path, source: dict, config: dict, folder: Callable[[str | None],
                                     agent, None, role, role_basis, tokens, "point", at=timestamp(row.get("at")), unit="router_request"))
         except SHAPE_ERRORS as exc:
             issues.append({"code": "invalid_accounting_record", "line": line, "exception": type(exc).__name__})
+    responses.date(events)
     if kind == "claude_stream" and last_result:
         sid = str(last_result.get("session_id") or meta.get("session_id") or identifier(str(path)))
         models = last_result.get("modelUsage") or {}

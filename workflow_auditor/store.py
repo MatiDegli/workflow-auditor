@@ -12,7 +12,7 @@ import os
 import sqlite3
 import time
 
-from .model import INFORMATIONAL, Event, Tokens, reconcile
+from .model import INFORMATIONAL, OPTIONAL, Event, Tokens, reconcile
 
 
 TABLES = {"metadata", "sources", "observations"}
@@ -33,12 +33,14 @@ LAYOUT = ("""
           at,  -- No type: an integer stays one.
           input_total INTEGER, cache_read INTEGER, cache_write INTEGER, output_total INTEGER, reasoning INTEGER,
           write_5m INTEGER, write_1h INTEGER, origin TEXT, origin2 TEXT, more TEXT,
+          active_from, active_to, shell_to,  -- Last, where _add_columns() puts them.
           PRIMARY KEY(source_id,event_key))""", """
         CREATE INDEX IF NOT EXISTS event_lookup ON observations(event_key)""")
 COUNTS = tuple(Tokens.__dataclass_fields__)
-COLUMNS = ",".join(("source_id,event_key,scope,at", *COUNTS, "origin,origin2,more"))
+ADDED = ("active_from", "active_to", "shell_to")  # Native activity; a database of this schema may not have them yet.
+COLUMNS = ",".join(("source_id,event_key,scope,at", *COUNTS, "origin,origin2,more", *ADDED))
 STORE_ROW = f"INSERT INTO observations({COLUMNS}) VALUES ({','.join('?' * (COLUMNS.count(',') + 1))})"
-COPY_KEYS = {"origin_keys", "base_keys"}  # Absent when empty, as in Event.data().
+COPY_KEYS = set(OPTIONAL)  # Absent when empty, as in Event.data(): the copy keys, and the times after the activity.
 SCOPE = ("client", "provider", "provider_basis", "model", "repo", "run", "agent", "parent", "role", "role_basis",
          "speed", "geo", "unit")
 # The other fields in their order, each with its usual value: a new one needs nothing here, `more` holds it.
@@ -47,27 +49,37 @@ USUAL = {**{name: None if field.default is MISSING else field.default for name, 
 UNUSUAL = {name: usual for name, usual in USUAL.items() if name not in (*SCOPE, "key", "at", "tokens")}
 
 
+def plain_time(value: object) -> bool:
+    """A column gives it back as it is."""
+    return value is None or type(value) is float and math.isfinite(value) or type(value) is int and abs(value) < 2**63
+
+
 def pack(event_key: str, data: dict) -> tuple[str, tuple]:
     """The scope and the columns, from `at`, of an event's data()."""
     more = {name: data[name] for name, usual in UNUSUAL.items() if data[name] != usual}
     if data["key"] != event_key:
         more["key"] = data["key"]
     at, counts, origins = data["at"], [data["tokens"][name] for name in COUNTS], data.get("origin_keys", ())
-    if not (at is None or type(at) is float and math.isfinite(at) or type(at) is int and abs(at) < 2**63):
+    if not plain_time(at):
         more["at"], at = at, None
     if not all(n is None or type(n) is int and abs(n) < 2**63 for n in counts):  # What SQLite can hold.
         more["tokens"], counts = data["tokens"], [None] * len(COUNTS)
     if len(origins) > 2 or not all(key.isascii() for key in origins):  # A lone surrogate is safe in JSON alone.
         more["origin_keys"], origins = origins, ()
-    if "base_keys" in data:
-        more["base_keys"] = data["base_keys"]
+    more.update({name: data[name] for name in OPTIONAL if name in data and name != "origin_keys"})
+    native = data["activity_start"], data["activity_end"], data.get("shell_until")
+    if data["activity_basis"] == "native" and None not in native[:2] and all(map(plain_time, native)):
+        for name in ("activity_start", "activity_end", "activity_basis", "shell_until"):
+            more.pop(name, None)
+    else:
+        native = None, None, None
     return (json.dumps({name: data[name] for name in SCOPE}),
-            (at, *counts, *origins, *[None] * (2 - len(origins)), json.dumps(more, allow_nan=False) if more else None))
+            (at, *counts, *origins, *[None] * (2 - len(origins)), json.dumps(more, allow_nan=False) if more else None, *native))
 
 
 def unpack(scopes: dict[tuple[str, int], dict], row: tuple) -> dict:
     """The data() that pack() was given, its keys in the same order, from a whole row of observations."""
-    source_id, event_key, scope, at, *counts, origin, origin2, more = row
+    source_id, event_key, scope, at, *counts, origin, origin2, more, active_from, active_to, shell_to = row
     if scope is None:
         return json.loads(more)
     data = {**scopes[source_id, scope], "key": event_key, "at": at, "tokens": dict(zip(COUNTS, counts))}
@@ -75,6 +87,10 @@ def unpack(scopes: dict[tuple[str, int], dict], row: tuple) -> dict:
         data["origin_keys"] = [origin] if origin2 is None else [origin, origin2]
     if more is not None:
         data.update(json.loads(more))
+    if active_from is not None:
+        data.update(activity_start=active_from, activity_end=active_to, activity_basis="native")
+        if shell_to is not None:
+            data["shell_until"] = shell_to
     return data
 
 
@@ -152,6 +168,24 @@ class Store:
         INSERT OR IGNORE INTO metadata VALUES ('schema_version','{SCHEMA}');
         COMMIT;
         """)
+        self._add_columns()
+
+    def _missing_columns(self) -> list[str]:
+        have = {row[1] for row in self.db.execute("PRAGMA table_info(observations)")}
+        return [name for name in ADDED if name not in have]
+
+    def _add_columns(self) -> None:
+        """No row is rewritten. Looked at again under the lock: another process may have added them."""
+        if self._missing_columns():
+            self.db.execute("BEGIN IMMEDIATE")
+            for name in self._missing_columns():
+                self.db.execute(f"ALTER TABLE observations ADD COLUMN {name}")
+            self.db.commit()
+
+    def _columns(self) -> str:
+        """COLUMNS as this database can give them: reading never adds one."""
+        missing = self._missing_columns()
+        return ",".join(f"NULL AS {name}" if name in missing else name for name in COLUMNS.split(","))
 
     def _convert(self, path: Path, say: Callable[[str], None]) -> None:
         """From JSON payloads to columns, in one transaction: stopped at any moment, nothing changed. Each
@@ -570,7 +604,7 @@ class Store:
         spans: dict[str, dict[str, tuple[float, float]]] = defaultdict(dict)  # Per run and source, its first and last row.
         copied_until: dict[str, list[float | None]] = defaultdict(list)  # Per fork file, its copied counters' times.
         scopes = self._scopes()
-        for row in self.db.execute(f"SELECT {COLUMNS} FROM observations ORDER BY source_id,event_key"):
+        for row in self.db.execute(f"SELECT {self._columns()} FROM observations ORDER BY source_id,event_key"):
             source_id = row[0]
             if source_id in kinds:
                 data = unpack(scopes, row)

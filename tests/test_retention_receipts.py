@@ -26,7 +26,7 @@ MAIN_EVENT = {
     'tokens': {'input_total': 10, 'cache_read': 0, 'cache_write': 0, 'output_total': 2,
                'reasoning': None, 'write_5m': None, 'write_1h': None},
     'time_kind': 'point', 'at': 1792490400.0, 'start': None, 'end': None,
-    'activity_start': None, 'activity_end': None, 'activity_basis': None,
+    'activity_start': 1792490400.0, 'activity_end': 1792490400.0, 'activity_basis': 'native',  # One block, no input.
     'cli_usd': None, 'speed': 'unknown', 'geo': 'unknown', 'unit': 'response',
 }
 MAIN_ATTRIBUTION = {
@@ -53,6 +53,7 @@ MAIN_EXPECTED = {
           'client': 'codex', 'provider': 'fixed', 'provider_basis': 'registration',
           'model': 'unknown', 'repo': 'unattributed', 'agent': 'codex:run', 'parent': None,
           'role': 'lead', 'role_basis': 'structural_root', 'at': None, 'unit': 'counter_delta',
+          'activity_start': None, 'activity_end': None, 'activity_basis': None,
           'tokens': {'input_total': 10, 'cache_read': None, 'cache_write': None, 'output_total': 2,
                      'reasoning': None, 'write_5m': None, 'write_1h': None}}], [],
         {'repo': 'unattributed', 'provider': 'fixed', 'provider_basis': 'registration',
