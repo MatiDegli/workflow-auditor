@@ -203,6 +203,14 @@ def zstd_note(cov):
             "ingest with Python 3.14, or exclude *.zst") if files else ""
 
 
+def revalued_words(book, show=str):
+    """That `--prices` changed the amounts; nothing without it. `book` is the name of its file and its date, never a path."""
+    if book is None:
+        return ""
+    name, as_of = book
+    return f"Revalued with --prices: book {show(name)}, " + (f"dated {show(as_of)}." if as_of else "without a date.")
+
+
 def explanation_blocks(result, block):
     for sentence, action in explain(result):
         block("", sentence)
@@ -364,7 +372,7 @@ def report_table(result, width=100, color=False, unicode=True):
     return out
 
 
-def text_report(result, width=100, color=False, unicode=True, notice=""):
+def text_report(result, width=100, color=False, unicode=True, notice="", book=None):
     cov, sel = result["coverage"], result["selection"]
     partial = result["status"] == "partial"
     names = short_names({g["group"]["repo"] for g in result["groups"] if "repo" in g["group"]} | set(sel["repos"]))
@@ -379,6 +387,7 @@ def text_report(result, width=100, color=False, unicode=True, notice=""):
     filters += ["label " + clean(sel["label"])] if sel.get("label") else []
     filters += ["including descendants"] if sel.get("include_descendants") else []
     block("Filters", "; ".join(filters))
+    block("Prices", revalued_words(book))
     block("Status", status_text(result["status"]), "1;31" if partial else "33" if result["status"] != "ready" else "1;32")
     block("", notice, "1;31")
     explanation_blocks(result, block)
@@ -412,7 +421,7 @@ def metric_cells(row, partial, units):
     return values
 
 
-def text_series(result, width=100, color=False, unicode=True):
+def text_series(result, width=100, color=False, unicode=True, book=None):
     periods, cov = result["periods"], result["coverage"]
     groups = [g for period in periods for g in period.get("groups", [])]
     keys = list(groups[0]["group"]) if groups else []
@@ -437,6 +446,7 @@ def text_series(result, width=100, color=False, unicode=True):
     block = blocks(out, width, color, unicode)
     block("Range", f"{when(result['since_utc'])} → {when(result['until_exclusive_utc'])}")
     block("Zone", result["tz"])
+    block("Prices", revalued_words(book))
     worst = series_status(periods)
     if worst:
         block("Status", f"{status_text(worst[0])}, in {worst[1]}", "1;31" if worst[0] == "partial" else "33")
@@ -474,7 +484,7 @@ def exact_span(low, high):
     return low if low == Decimal(str(high)) else None
 
 
-def text_compare(result, width=100, color=False, unicode=True):
+def text_compare(result, width=100, color=False, unicode=True, book=None):
     sides = [result[k] for k in ("before", "after")]
     summaries = [side["summary"] for side in sides]
     units = price_units(summaries)
@@ -484,6 +494,7 @@ def text_compare(result, width=100, color=False, unicode=True):
         sel = side["selection"]
         block(label, f"{when(sel['since_utc'])} → {when(sel['until_exclusive_utc'])}")
         block("Status", status_text(side["status"]), "1;31" if side["status"] == "partial" else "1;32" if side["status"] == "ready" else "33")
+    block("Prices", revalued_words(book))
     partial = [side["status"] == "partial" for side in sides]
     cells = [metric_cells(s, withheld, units) for s, withheld in zip(summaries, partial)]
     amounts = [[s["events"], s["activity"]["agent_hours"], s["tokens"]["input_total"], s["tokens"]["output_total"]]

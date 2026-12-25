@@ -21,8 +21,8 @@ from .acknowledgments import parse_acknowledgments
 from .labels import read_labels
 from .model import timestamp
 from .overview import may_hold_logs, missing_line, not_read, not_registered, one_at_a_time, say, started_as, week
-from .present import (acknowledged_count, clean, folder_words, period_rows, recorded_words, text_compare, text_report, text_series, unknown_usage,
-                      zstd_note)
+from .present import (acknowledged_count, clean, folder_words, period_rows, recorded_words, revalued_words, text_compare,
+                      text_report, text_series, unknown_usage, zstd_note)
 from .status_words import explain, report_pointer, series_status
 from .query import UNPRICED_REASONS, Selection, category_breakdown, compare_periods, context_sizes, report, run_ranking, series
 from .store import Store
@@ -505,6 +505,15 @@ def import_logs(db: Path, config: dict, full: bool = False) -> dict:
         store.close()
 
 
+def with_book(text: str, book: tuple | None) -> str:
+    """The Markdown with the line that `--prices` adds under its title."""
+    if book is None:
+        return text
+    title, rest = text.split("\n\n", 1)
+    line = revalued_words(book, lambda value: "`" + clean(value).replace("`", "'") + "`")  # As code: a name can hold Markdown.
+    return "\n\n".join((title, line, rest))
+
+
 def as_text(command: str, result: dict, terminal: bool, output: Path | None, **extra) -> str:
     color = terminal and not os.environ.get("NO_COLOR") and os.environ.get("TERM") != "dumb"
     unicode = bool(output) or (sys.stdout.encoding or "").lower().replace("-", "").replace("_", "") == "utf8"
@@ -711,7 +720,11 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 sel = selection(args)
             store = Store(db, readonly=True)
-            prices = None if args.prices is None else load(resolve_price_book(args.prices, Path(args.prices)))
+            prices = book = None
+            if args.prices is not None:
+                path = resolve_price_book(args.prices, Path(args.prices))
+                prices = load(path)
+                book = path.name, prices.get("as_of")
             acknowledgments = None
             if getattr(args, "acknowledgments", None) is not None:
                 try:
@@ -752,9 +765,9 @@ def main(argv: list[str] | None = None) -> int:
         if fmt == "auto":
             fmt = "text" if terminal else "json"
         if fmt == "text":
-            text = as_text(args.command, result, terminal, output)
+            text = as_text(args.command, result, terminal, output, book=book)
         else:
-            text = markdown(result, given_options(args)) if fmt == "markdown" else json.dumps(result, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
+            text = with_book(markdown(result, given_options(args)), book) if fmt == "markdown" else json.dumps(result, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
         # A name from inside a log can hold a lone surrogate: written as `\udXXX`, which JSON reads back.
         text = text.encode("utf-8", "backslashreplace").decode()
         if output:

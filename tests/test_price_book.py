@@ -3,6 +3,7 @@ from decimal import Decimal
 from contextlib import closing, redirect_stderr, redirect_stdout
 from pathlib import Path
 import io
+import itertools
 import json
 import os
 import re
@@ -153,6 +154,90 @@ class PriceBookTests(unittest.TestCase):
         self.assertEqual(value(fast, self.book), ('USD_list', Decimal('96'), Decimal('96')))
         writes = event('gpt-6.3-astra', 'codex', Tokens(3000000, 1000000, 1000000, 1000000))
         self.assertEqual(value(writes, self.book), ('OpenAI_credits_list_estimate', Decimal('1410'), Decimal('1410')))
+
+
+class AnotherModelTests(unittest.TestCase):
+    """"What another model would have cost" in docs/accounting.md, against the book in force."""
+
+    def setUp(self):
+        page = (REPO / 'docs' / 'accounting.md').read_text(encoding='utf-8')
+        self.section = re.search(r'^### What another model would have cost\n(.*?)(?=^##)', page, re.S | re.M).group(1)
+
+    def test_the_printed_ratios_are_those_of_the_book_in_force(self):
+        """Fault: a new book is in force and the page keeps the date or a ratio of the old one."""
+        book, pairs = load(BOOK), 0
+        self.assertIn(f"the book of {book['as_of']}:", self.section)
+        for sides, ratio, read_ratio in re.findall(r'^\| (`.+) \| ([\d.]+) \| ([\d.]+) \|$', self.section, re.M):
+            old_side, new_side = sides.split(' → ')
+            for old, new in itertools.product(*(re.findall('`(.+?)`', side) for side in (old_side, new_side))):
+                with self.subTest(old=old, new=new, row=sides):
+                    (before,), tiers = book['models'][old]['tiers'], book['models'][new]['tiers']
+                    self.assertEqual(book['models'][old]['unit'], book['models'][new]['unit'])
+                    if len(tiers) > 1:
+                        self.assertIn(f"up to {tiers[0]['max_context']:,} tokens" if 'up to' in sides else 'larger requests', sides)
+                    after = tiers[-1 if 'larger' in sides else 0]
+                    for rate in RATES:
+                        self.assertEqual(Decimal(str(after[rate])) / Decimal(str(before[rate])),
+                                         Decimal(read_ratio if rate == 'read' else ratio), rate)
+                pairs += 1
+        self.assertEqual(pairs, 14)  # 4 + 2 + 4 + 1 + 1 + 1 + 1: every row was read.
+
+    def test_the_example_is_computed_with_the_printed_ratios(self):
+        """Fault: a ratio of the table changes and the example keeps the old one, or its sum is wrong."""
+        ratio, read_ratio = re.search(r'`claude-fable-5-2` → `claude-sonnet-5-6` \| (\S+) \| (\S+) \|', self.section).groups()
+        total, reads = Decimal('8.08'), Decimal('1.20')
+        new = Decimal(ratio) * (total - reads) + Decimal(read_ratio) * reads
+        self.assertIn(f'`{ratio} × ({total} − {reads}) + {read_ratio} × {reads} = {new:.2f}` USD', self.section)
+        self.assertIn(f'not a saving of {total - new:.2f}: Sonnet costs the same if it needs {total / new:.2f} times', self.section)
+
+
+class RevaluedTests(unittest.TestCase):
+    """Fault: a report made with an invented book looks like one made with the stored prices."""
+    COMMANDS = {'report': [], 'runs': [], 'context': [], 'categories': [],
+                'series': ['--since', '2026-10-20T00:00:00Z', '--until', '2026-10-21T00:00:00Z', '--every', 'day'],
+                'compare': ['--before-start', '2026-10-19T00:00:00Z', '--before-end', '2026-10-20T00:00:00Z',
+                            '--after-start', '2026-10-20T00:00:00Z', '--after-end', '2026-10-21T00:00:00Z']}
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name) / 'private-folder'
+        self.root.mkdir()
+        self.output('ingest', '--config', str(REPO / 'examples' / 'history' / 'sources.json'))  # It has prices-20261022.json.
+
+    def output(self, command, *argv):
+        with redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(main([command, '--db', str(self.root / 'db.sqlite'), *argv]), 0, err.getvalue())
+        return out.getvalue()
+
+    def book(self, name, **fields):
+        (self.root / name).write_text(json.dumps({**load(PRICES / ResolverTests.OLD), **fields}))
+        return str(self.root / name)
+
+    def test_every_command_says_it_once_and_only_with_the_option(self):
+        """Fault: a command says nothing, says it without `--prices`, prints the folder, or changes anything else."""
+        book = self.book('mine.json')  # The stored prices under another name: only the line can differ.
+        date = '2026-10-22'
+        lines = {'markdown': f'Revalued with --prices: book `mine.json`, dated `{date}`.\n\n',
+                 'text': f'Prices      Revalued with --prices: book mine.json, dated {date}.\n'}
+        for command, extra in self.COMMANDS.items():
+            for style in ('json', 'markdown') + (('text',) if command in ('report', 'series', 'compare') else ()):
+                with self.subTest(command=command, style=style):
+                    plain, revalued = (self.output(command, *extra, '--format', style, *more) for more in ((), ('--prices', book)))
+                    self.assertNotIn('Revalued', plain)
+                    self.assertNotIn('private-folder', revalued)
+                    if style == 'json':
+                        self.assertEqual(revalued.replace('"revaluation_override": true', '"revaluation_override": false'), plain)
+                    else:
+                        self.assertEqual(revalued.count(lines[style]), 1)
+                        self.assertEqual(revalued.replace(lines[style], ''), plain)
+
+    def test_the_book_is_named_as_it_is(self):
+        """Fault: `in-force` hides which book it was, a missing date shows as None, or a name breaks out of its line."""
+        self.assertIn(f'book `{BOOK.name}`, dated', self.output('runs', '--format', 'markdown', '--prices', 'in-force'))
+        self.assertIn('book mine.json, without a date.', self.output('report', '--format', 'text', '--prices', self.book('mine.json', as_of=None)))
+        self.assertEqual(cli.with_book('# T\n\nrest\n', ('a`b\n# c.json', '2026')),
+                         "# T\n\nRevalued with --prices: book `a'b?# c.json`, dated `2026`.\n\nrest\n")
 
 
 class PointerTests(unittest.TestCase):

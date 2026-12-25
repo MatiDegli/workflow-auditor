@@ -129,7 +129,9 @@ Moving the pointer to a new book is one line; the tests that pin the rates of th
 shipped example uses `prices-20261022.json`, whose date its expected output names.
 `--prices other-book.json` revalues the same selection under another book. The configuration's
 `price_book` and `--prices` both take `in-force`, the bare name of a shipped book
-(`prices-20261022.json`, unless a file of that name is where the path would lead) or a path. Each
+(`prices-20261022.json`, unless a file of that name is where the path would lead) or a path. With
+`--prices`, Markdown and text say on their first lines that the amounts were revalued, with the book's file name
+and date; the visual report gives only the date. Each
 model declares rates per million tokens and a unit; USD and credits are never added together. Models without a
 rate stay unpriced and keep their tokens; GLM has no invented dollar rate. For Claude Code, fast
 mode doubles the rates and `inference_geo: "us"` multiplies them by 1.1. Codex use in Fast or
@@ -152,6 +154,39 @@ counters, in transcripts and GLM attempt reports, also read as 0 (an absent cach
 the sum of its 5-minute and 1-hour breakdown when that is present), and router rows always carry a
 cache write of 0. Absent Codex counters and router cache reads stay unknown. Context-dependent
 rates, or cache writes without a known TTL, produce a range.
+
+### What another model would have cost
+
+No report can tell. List prices only say what **the same tokens** cost at the rates of another model, and
+another model does not use the same tokens. The model and its effort decide how long the answers are and how
+many requests the work needs. Later requests carry those answers, so input and cache change too.
+
+For the same tokens, multiply by new rate / old rate. These are the ratios in the book of 2026-12-23:
+
+| From → to | Input, cache writes, output | Cache reads |
+| --- | ---: | ---: |
+| `claude-opus-5-5` or `claude-opus-5-6` → `claude-sonnet-5-5` or `claude-sonnet-5-6` | 0.5 | 0.5 |
+| `gpt-6.1-sol` or `gpt-6.2-sol` → `gpt-6.1-terra` | 0.5 | 0.5 |
+| `gpt-6.1-sol` or `gpt-6.2-sol` → `gpt-6.2-astra` or `gpt-6.3-astra` | 4 | 4 |
+| `claude-fable-5-2` → `claude-opus-5-6` | 0.5 | 1 |
+| `claude-fable-5-2` → `claude-sonnet-5-6` | 0.25 | 0.5 |
+| `claude-opus-5-6` → `claude-haiku-5-5`, requests up to 100,000 tokens | 0.025 | 0.05 |
+| `claude-opus-5-6` → `claude-haiku-5-5`, larger requests | 0.125 | 0.25 |
+
+Where the two ratios are equal, the answer is the same for all work. Where they differ, take the total and the
+cache reads of the old model from [`categories`](commands.md#list-estimate-by-token-category):
+`new = ratio × (total − cache reads) + cache-read ratio × cache reads`. An invented example: Fable 5.2 cost
+8.08 USD, 1.20 of it cache reads. At the rates of Sonnet 5.6, `0.25 × (8.08 − 1.20) + 0.5 × 1.20 = 2.32` USD.
+That is not a saving of 5.76: Sonnet costs the same if it needs 3.48 times the tokens.
+
+Two limits. The Haiku rows need all requests on one side of 100,000 tokens, which `context --threshold 100000`
+shows; `categories` does not separate them. And the ratios do not hold for work in fast mode, which has double
+rates and which not every model has; no report shows how much of the work was fast.
+
+Between providers there is no answer: tokens are counted in another way, the client sends other instructions
+and tools, and this book has no rate between dollars and credits. Between models of one provider, what does answer is a
+trial: give similar tasks to both, one [label](commands.md#task-labels) for each, and divide its cost by the
+results you accepted. Between providers a trial compares the results and the hours, never the two costs.
 
 ## Coverage and statuses
 
