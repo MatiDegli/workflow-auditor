@@ -6,6 +6,7 @@ from decimal import Decimal
 from functools import partial
 from pathlib import Path
 import argparse
+import gc
 import json
 import os
 import re
@@ -656,6 +657,7 @@ def main(argv: list[str] | None = None) -> int:
     commands.add_parser("note-quota", help="Record how much of a provider's limit is used, typed or from Claude Code's status line")
     args = parser.parse_args(argv)
     store, default_db = None, None
+    collecting = gc.isenabled()
     try:
         if args.command is None:
             return overview()
@@ -699,6 +701,8 @@ def main(argv: list[str] | None = None) -> int:
             name_database(db if store and not args.db else None)
             return code
         else:
+            # The events all live to the end: the collector would go through them again and again and free nothing.
+            gc.disable()
             db = args.db
             if db is None:
                 db = default_db = default_database()
@@ -771,5 +775,7 @@ def main(argv: list[str] | None = None) -> int:
         say(with_notes("Interrupted: the files already imported are kept; run it again to finish.", exc))
         return 130
     finally:
+        if collecting:  # Not when the caller had it off.
+            gc.enable()
         if store:
             store.close()
