@@ -88,7 +88,10 @@ one owner, chosen in this order:
    response that no other contending run holds.
 4. Last, the smallest attribution tuple wins.
 
-Reassigned copies are reported as `copied_responses_reattributed` and do not lower trust. Copies
+Reassigned copies are reported as `copied_responses_reattributed` and do not lower trust. Other
+copies are reported in the same way when only the repository found for their folder differs, because it
+changed between the first readings of each; the first name in alphabetical order gets the work. Outside
+Codex, that needs copies that recorded one same folder: with different folders they conflict. Copies
 that differ only in a known `speed` or `inference_geo` are kept unpriced and listed under
 `coverage.speed_geo_mismatches`. Any other difference between copies (counters, client, provider,
 model, or attribution outside these rules) is a conflict and makes the report `partial`. A Claude

@@ -421,15 +421,16 @@ class Store:
                         # Not over a row that another ingest stored meanwhile: its `read` would tell of other content.
                         self.db.execute("UPDATE sources SET detail=? WHERE id=? AND detail=?", (json.dumps(detail), sid, raw))
 
-    def keep_sources(self, source: dict, kept: dict[str, list], known: dict[str, dict], primary: bool) -> None:
+    def keep_sources(self, source: dict, kept: dict[str, tuple[list, dict]], known: dict[str, dict], primary: bool) -> None:
         """Refresh what the rows of files not read again say of the registration. `kept` has the roots that
-        match each file now and `known` the rows as they were read: one stored meanwhile by another ingest stays."""
+        match each file now and its Folders.marks(), and `known` the rows as they were read: one stored
+        meanwhile by another ingest stays."""
         from .retention import membership_settings, receipt_roots
         roots, settings, changes = receipt_roots(source), membership_settings(source), []
-        for source_id, matching in kept.items():
+        for source_id, (matching, folders) in kept.items():
             detail = {k: v for k, v in known[source_id].items() if k not in ("id", "registration", "path", "sha256", "status")}
             now = {**detail, "primary": primary, "matching_roots": matching, "membership_settings": settings,
-                   "receipt": {**detail["receipt"], "roots": roots}}
+                   "receipt": {**detail["receipt"], "roots": roots}, "folders": folders}
             if now != detail:
                 changes.append((json.dumps(now), source_id, json.dumps(detail)))
         with self.db:
@@ -441,7 +442,7 @@ class Store:
         detail = json.loads(raw)
         detail["receipt"].pop("roots")
         content = hashlib.sha256(json.dumps([digest, status, {k: v for k, v in detail.items() if k not in (
-            "read", "primary", "matching_roots", "membership_settings")}]).encode())
+            "read", "folders", "primary", "matching_roots", "membership_settings")}]).encode())
         for table, order in (("scopes", "n"), ("observations", "event_key"), ("quota", "n")):
             for row in self.db.execute(f"SELECT * FROM {table} WHERE source_id=? ORDER BY {order}", (source_id,)):
                 content.update(json.dumps(row).encode())
@@ -479,6 +480,13 @@ class Store:
                  **({"issues": self._widened[r[0]]} if widened and r[0] in self._widened else {})}
                 for r in self.db.execute("SELECT id,registration,path,sha256,status,detail FROM sources ORDER BY id")
                 if (not active or r[1] in active) and (include_retired or r[4] != "retired")]
+
+    def former_sources(self) -> list[dict]:
+        """The captured files of registrations that were renamed or removed."""
+        active = {s["name"] for s in self.config().get("sources", [])}
+        return [{**json.loads(detail), "id": sid, "path": path, "sha256": digest} for sid, path, digest, detail in self.db.execute(
+            "SELECT id,path,sha256,detail FROM sources WHERE sha256 IS NOT NULL AND registration NOT IN "
+            f"({','.join('?' * len(active))}) ORDER BY id", sorted(active))]
 
     def inactive_registrations(self) -> list[dict]:
         active = {s["name"] for s in self.config().get("sources", [])}
@@ -585,6 +593,22 @@ class Store:
         with self.db:
             for change in changes:
                 self.db.execute(*change)
+
+    def _named_by_folder(self, key: str, kinds: dict[str, str]) -> bool:
+        """All that hold the event are Codex rollouts, or logs that recorded one same folder, and no registration states
+        their repository: two that state different ones, or that recorded different folders, do conflict."""
+        stated = {s["name"] for s in self.config().get("sources", []) if s.get("repo")}
+        rows = [row for row in self.db.execute("SELECT s.id,s.registration,s.detail FROM observations o JOIN sources s ON s.id=o.source_id "
+                                               "WHERE o.event_key=?", (key,)) if row[0] in kinds]
+        if any(name in stated for _, name, _ in rows):
+            return False
+        if all(kinds[sid] == "codex" for sid, _, _ in rows):
+            return True
+        folders = set()
+        for _, _, detail in rows:
+            pairs = json.loads(detail).get("receipt", {}).get("attribution") or [{}]  # A normalized row names no folder.
+            folders.update(pair.get("inputs", {}).get("cwd") for pair in pairs)
+        return len(folders) == 1 and None not in folders
 
     def _paths(self, key: str, paths: dict[str, str]) -> list[str]:
         # The primary source files of one response, stored under event_key "key" or "key:run".
@@ -740,7 +764,7 @@ class Store:
             return owns[run, rivals]
         events, issues = [], [note for s in primary for note in s.get("notes", [])]
         for key, values in grouped.items():
-            event, conflicts = reconcile(values, claude[key], own_start, copied)
+            event, conflicts = reconcile(values, claude[key], own_start, copied, lambda: self._named_by_folder(key, kinds))
             events.append(event)
             issues.extend({"code": code, "event": key, **({"sources": self._paths(key, paths)} if code == "speed_geo_mismatch" else {})}
                           for code in conflicts)

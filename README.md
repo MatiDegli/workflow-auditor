@@ -34,8 +34,9 @@ workflow-auditor
 
 It imports your Claude Code and Codex logs into `~/.workflow-auditor` and prints the last 7 days, by
 repository, provider and role. The first run reads all your history, so it can take long; a later run reads only
-the files that changed. Work in a folder that is gone or not in Git shows as `unattributed`; [you can name
-it][sources]. To get the page in the picture, open the file this writes:
+the files that changed. A Git worktree counts as its main repository, and work keeps its repository after you
+delete the folder. Work in a folder that is not in Git, or that was gone before the first import, shows as
+`unattributed`; [you can name it][repositories]. To get the page in the picture, open the file this writes:
 
 ```bash
 workflow-auditor html --output workflow-auditor.html
@@ -146,6 +147,7 @@ MIT. See [LICENSE][license]. The page's font, Inter, is under the SIL Open Font 
 [acknowledging]: https://github.com/MatiDegli/workflow-auditor/blob/main/docs/accounting.md#acknowledging-a-source-issue
 [commands]: https://github.com/MatiDegli/workflow-auditor/blob/main/docs/commands.md
 [sources]: https://github.com/MatiDegli/workflow-auditor/blob/main/docs/sources.md
+[repositories]: https://github.com/MatiDegli/workflow-auditor/blob/main/docs/sources.md#repositories-and-roles
 [accounting]: https://github.com/MatiDegli/workflow-auditor/blob/main/docs/accounting.md
 [development]: https://github.com/MatiDegli/workflow-auditor/blob/main/docs/development.md
 [license]: https://github.com/MatiDegli/workflow-auditor/blob/main/LICENSE

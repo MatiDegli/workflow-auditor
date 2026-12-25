@@ -13,13 +13,14 @@ import sqlite3
 import sys
 import time
 
-from .adapters import ingest, local_path, validate_config
+from .adapters import UNATTRIBUTED, ingest, local_path, path_key, validate_config
 from . import __url__, __version__, folder, progress, quota, quota_notes
 from .acknowledgments import parse_acknowledgments
 from .labels import read_labels
 from .model import timestamp
 from .overview import may_hold_logs, missing_line, not_read, not_registered, one_at_a_time, say, started_as, week
-from .present import acknowledged_count, period_rows, recorded_words, text_compare, text_report, text_series, unknown_usage, zstd_note
+from .present import (acknowledged_count, clean, period_rows, recorded_words, text_compare, text_report, text_series, unknown_usage,
+                      zstd_note)
 from .status_words import explain, report_pointer, series_status
 from .query import UNPRICED_REASONS, Selection, category_breakdown, compare_periods, context_sizes, report, run_ranking, series
 from .store import Store
@@ -466,6 +467,21 @@ def name_database(path: Path | None) -> None:
         print(f"Database: {path}", file=sys.stderr)
 
 
+def counted_as(store: Store, repos: tuple[str, ...]) -> str | None:
+    """For a --repo that gave no events: the repository that has the work of that folder, by what was stored."""
+    folders, names = {path_key(repo) for repo in repos}, set()
+    try:
+        for pair in (pair for row in store.sources(include_retired=True) for pair in row.get("receipt", {}).get("attribution", ())):
+            cwd = path_key(pair["inputs"]["cwd"] or "")
+            if any(cwd == folder or cwd.startswith(folder + "/") for folder in folders):
+                names.add(pair["result"]["repo"])
+    except (TypeError, KeyError, AttributeError):  # A damaged row: the report tells of it.
+        return None
+    names -= {UNATTRIBUTED, *repos}
+    return (f"No events for that --repo: the work in that folder counts as {clean(names.pop())}. A worktree counts as its "
+            "main repository.") if len(names) == 1 else None
+
+
 def ingest_config(path: Path) -> dict:
     """The configuration of an ingest, checked, with its price book read."""
     config = load(path)
@@ -734,6 +750,9 @@ def main(argv: list[str] | None = None) -> int:
             output.write_text(text, encoding="utf-8")
         else:
             sys.stdout.write(text)
+        note = counted_as(store, sel.repos) if args.command == "report" and sel.repos and not result["summary"]["events"] else None
+        if note:
+            say(note)
         name_database(default_db)  # Last: after an error, the error is the only thing on stderr.
         return 0
     except FAILURES as exc:

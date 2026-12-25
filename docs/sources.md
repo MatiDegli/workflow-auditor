@@ -52,7 +52,7 @@ by accounting identity.
 `ingest`, like the bare command, reads only the files that changed since they were stored. A file
 counts as changed when it was replaced, or its size, modification time or change time differs, or
 those of its `.zst` or its `.meta.json`; when it changed less than two seconds before it was read; and
-when a working folder in it now belongs to another repository. A file that failed, or that was absent
+when a working folder in it had no repository and now has one. A file that failed, or that was absent
 and came back, is read too. Every file is read once more after a new version of the code that reads
 the logs, of Python (3.13 to 3.14, not 3.14.1 to 3.14.2), or once `.zst` files can be read; a changed
 setting reads again the files of the sources it affects. Prices, roots, patterns and roles in the
@@ -96,9 +96,44 @@ adds nothing to totals.
 
 ## Repositories and roles
 
-`repo_aliases` maps folder prefixes, clones and worktrees included, to stable names; the most
-specific prefix wins. Without an alias or an explicit `repo`, the Git root of the recorded working
-directory is used, and otherwise the repository is `unattributed`.
+A log says in which folder the work was done. The repository of that work is, in this order:
+
+1. the `repo` of its source, if you wrote one;
+2. the name that `repo_aliases` gives to the folder;
+3. the Git repository the folder is in, or the name that `repo_aliases` gives to that repository;
+4. `unattributed`, when the folder is not in Git, was already gone when its log was first read, or cannot be read,
+   for example for lack of permission. The next `ingest` that can read it gives the name.
+
+**A linked worktree counts as its main repository**, so a report has one row for both. Earlier versions gave each
+worktree a row: a `--repo` or a label with the path of a worktree now finds nothing, and for `--repo` the report
+says on stderr which repository has that work. A submodule, a
+clone and a bare repository each count as themselves. A repository made with
+`git init --separate-git-dir` shows its worktrees under the path of that separate Git folder: an alias joins them.
+
+**The first name stays.** `ingest` keeps the repository that it found the first time it read the folder in
+each log. The history does not move when you delete the folder or the worktree, when you rename the
+repository, or when another repository takes the same path. After you rename a repository, old
+work has the old path and new work the new one. After `git init` in a folder inside another repository, the
+logs read before stay with the outer one. `ingest --full` keeps the names too. Work that is `unattributed`
+gets its name as soon as its folder is in a repository.
+
+For a folder that was gone before its log was read, `ingest` uses what other logs say of it, if they agree, or
+what the same log says of a folder above. That answer changes if the folder comes back with another one.
+
+**An alias corrects any of this while the log is there**; the folder does not have to exist. `repo_aliases` in `sources.json`
+gives a name to a folder and to all below it; the longest path wins. One on a repository
+also names its worktrees, wherever they are. This joins the two paths of a renamed repository:
+
+```json
+"repo_aliases": {"/home/me/old-name": "my-project", "/home/me/new-name": "my-project"}
+```
+
+The work of a deleted log keeps the name it was stored with. An alias that would change it, also one on the main
+repository of its worktree, makes the report `partial` until you remove the alias. A log deleted before the
+version that joins worktrees keeps the path of its worktree as its repository.
+
+**A new database forgets.** The names are kept only in the database. One made again from the logs finds nothing
+for folders that are gone, so keep the database, or write aliases for what matters.
 
 Roles come from configuration and native metadata only, never from reading prompts. `agent_roles`
 assigns a role by full agent ID. Claude subagent types `reviewer`, `implementer` and `scout` map to

@@ -184,7 +184,8 @@ def furthest(events: list[Event], owner: Event) -> Event:
 
 def reconcile(events: list[Event], copies: bool = False,
               own_start: Callable[[str, frozenset[str]], float | None] | None = None,
-              copied: Callable[[str, str], bool] | None = None) -> tuple[Event, list[str]]:
+              copied: Callable[[str, str], bool] | None = None,
+              by_folder: Callable[[], bool] | None = None) -> tuple[Event, list[str]]:
     """One request, potentially observed progressively and in several copied files.
 
     One observation owns the request: its time, attribution and intervals; native activity is that of the
@@ -193,8 +194,10 @@ def reconcile(events: list[Event], copies: bool = False,
     where resumed sessions re-stamp copied responses with their own session: there a differing
     attribution of point events is informational when the priced counters match or run, agent and
     parent match (one agent's blocks under two cwds). Any other difference in attribution or
-    intervals is an attribution_conflict; a client, provider or model that differs is an
-    identity_conflict. A known speed or geo survives a copy without it; two known values that differ
+    intervals is an attribution_conflict, but for copies whose repository alone differs, when it was
+    found from their folder (by_folder() says so): it was another one when each was first read, and it
+    is informational too. Their native times follow the rule above. A client, provider or model
+    that differs is an identity_conflict. A known speed or geo survives a copy without it; two known values that differ
     keep the event, its tokens and its time, but price it nowhere: the field becomes MISMATCH and the
     visible, non-trust-breaking speed_geo_mismatch is returned.
 
@@ -250,6 +253,8 @@ def reconcile(events: list[Event], copies: bool = False,
             copy = copies and owner.time_kind == new.time_kind == "point" and (
                 all(getattr(new.tokens, f) == getattr(owner.tokens, f) for f in PRICED_FIELDS) or
                 all(getattr(new, k) == getattr(owner, k) for k in ("run", "agent", "parent")))
+            if not copy and by_folder and given_intervals(new) == given_intervals(owner):
+                copy = all(getattr(new, k) == getattr(owner, k) for k in ATTRIBUTION if k != "repo") and by_folder()
             issues.append("copied_response_reattributed" if copy else "attribution_conflict")
     chosen = usage if usage is owner else replace(usage, **{k: getattr(owner, k) for k in OWNED})
     if any(getattr(chosen, k) != v for k, v in service.items()):

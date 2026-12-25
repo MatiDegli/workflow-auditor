@@ -136,6 +136,8 @@ class RandomHistoryTests(GroupedCase):
     def history(self, R, top, reference, view=content):
         claude, codex, self.logs = top / "claude", top / "codex", top / "normal"
         homes = [top / "w" / str(i) for i in range(3)]
+        trees = [top / "w" / "t0", top / "w" / "t1", homes[0] / "t2"]  # Linked worktrees; the last inside a repository.
+        folders = [*homes, *trees, trees[0] / "sub", homes[1] / "sub"]
         for folder in (claude, codex, self.logs, *(h / ".git" for h in homes)):
             folder.mkdir(parents=True)
         self.config = {"repo_aliases": {}, "type_roles": {}, "sources": [
@@ -144,8 +146,14 @@ class RandomHistoryTests(GroupedCase):
             {"name": "again", "kind": "normalized", "roots": [str(self.logs)], "accounting_role": "corroborating"}]}
         made, saved = [0], {}
 
+        def link(tree):
+            tree.mkdir(parents=True, exist_ok=True)
+            (tree / ".git").write_text(f"gitdir: {R.choice(homes)}/.git/worktrees/{tree.name}\n")
+        for tree in trees:
+            link(tree)
+
         def turn(name):
-            return {"type": "assistant", "sessionId": R.choice([name, "shared", "\ud800"]), "cwd": R.choice([*map(str, homes), [], None, 7]),
+            return {"type": "assistant", "sessionId": R.choice([name, "shared", "\ud800"]), "cwd": R.choice([*map(str, folders), [], None, 7]),
                     "timestamp": f"{DAY}{R.randint(10, 59)}Z", "message": {"id": f"m{R.randint(0, 9)}", "model": "claude-a", "usage": {
                         "input_tokens": R.randint(1, 9), "output_tokens": 1}}}
 
@@ -157,14 +165,14 @@ class RandomHistoryTests(GroupedCase):
             if kind == "c":
                 rows = [turn(name) for _ in range(R.randint(1, 5))]
             else:
-                rows = [{"type": "session_meta", "payload": {"id": name, "cwd": str(R.choice(homes)), "forked_from_id": R.choice([None, "f01", "f02"])}},
+                rows = [{"type": "session_meta", "payload": {"id": name, "cwd": str(R.choice(folders)), "forked_from_id": R.choice([None, "f01", "f02"])}},
                         *({"type": "event_msg", "timestamp": f"{DAY}{10 + i}Z", "payload": {"type": "token_count", "rate_limits": {
                             "limit_id": R.choice(["codex", "ODD", None]), "primary": {"used_percent": R.randint(1, 9), "window_minutes": 300, "resets_at": 1}},
                             "info": {"total_token_usage": {"input_tokens": 10 * i, "output_tokens": i}}}} for i in range(1, R.randint(2, 5)))]
             ({"c": claude, "x": codex}[kind] / f"{name}.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
 
         def change():
-            what, files = R.choice("add add grow break delete delete restore git alias exclude hide same sidecar type role".split()), sorted(top.glob("[cn]*/*.jsonl"))
+            what, files = R.choice("add add grow break delete delete restore git alias exclude hide same sidecar type role folder folder link rename".split()), sorted(top.glob("[cn]*/*.jsonl"))
             path, source = R.choice(files), R.choice(self.config["sources"])
             saved.setdefault(path, path.read_bytes())
             if what == "add":
@@ -180,9 +188,16 @@ class RandomHistoryTests(GroupedCase):
                 path.write_bytes(saved[path])
             elif what == "git":
                 git = R.choice(homes) / ".git"
-                git.rmdir() if git.exists() else git.mkdir()
+                git.rmdir() if git.exists() else git.mkdir(parents=True)
+            elif what == "folder":
+                folder = R.choice(folders)
+                shutil.rmtree(folder) if folder.exists() else folder.mkdir(parents=True)
+            elif what == "link":
+                link(R.choice(trees))
+            elif what == "rename":  # The files of the other name stay, and their memory.
+                source["name"] = source["name"].removesuffix("-2") + R.choice(["", "-2"])
             elif what == "alias":
-                self.config["repo_aliases"] = R.choice([{}, {str(homes[0]): "alias"}])
+                self.config["repo_aliases"] = R.choice([{}, {str(homes[0]): "alias"}, {str(trees[1]): "tree"}])
             elif what == "exclude":
                 source["exclude"] = R.choice([[], ["*1.jsonl"], ["*"]])
             elif what == "same":  # Its size and modification time say nothing.

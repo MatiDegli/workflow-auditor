@@ -2,13 +2,15 @@ from __future__ import annotations
 
 from bisect import bisect_left, bisect_right
 from dataclasses import dataclass, field
-from functools import cache
+from functools import cache, lru_cache, partial
 from itertools import chain
 from pathlib import Path
 from typing import Callable, Iterator
 import hashlib
 import json
+import os
 import re
+import stat
 import sys
 import time
 
@@ -22,6 +24,7 @@ ROLES = {"reviewer": "reviewer", "implementer": "implementer", "scout": "scout"}
 # Errors from unexpected record shapes. They are recorded per row or per file; anything else
 # (database errors, defects) escapes and leaves the import visibly "running".
 SHAPE_ERRORS = (ValueError, TypeError, KeyError, AttributeError, IndexError)
+UNATTRIBUTED = "unattributed"
 PROVIDER_IDS = {"zai-coding": "z.ai", "zai": "z.ai"}  # Ids that clients give a provider.
 CODEX_COUNTS = ("input_tokens", "cached_input_tokens", "cache_write_input_tokens",
                 "output_tokens", "reasoning_output_tokens")
@@ -59,6 +62,7 @@ def decompression_errors() -> tuple[type[Exception], ...]:
     return (EOFError, zstd.ZstdError) if zstd else (EOFError,)
 
 
+@lru_cache(maxsize=1024)  # It reads only the text; each alias is compared with every folder of every file.
 def path_key(value: str) -> str:
     value = value.replace("\\", "/").rstrip("/")
     if re.match(r"^[a-zA-Z]:/", value):
@@ -66,43 +70,180 @@ def path_key(value: str) -> str:
     return value.casefold() if re.match(r"^/mnt/[a-z]/", value) else value
 
 
-def local_path(value: str) -> Path:
+def drive_path(value: str) -> Path:
     value = value.replace("\\", "/")
-    if re.match(r"^[a-zA-Z]:/", value):
-        value = "/mnt/" + value[0].lower() + value[2:]
+    return Path("/mnt/" + value[0].lower() + value[2:] if re.match(r"^[a-zA-Z]:/", value) else value)
+
+
+def local_path(value: str) -> Path:
     try:
-        return Path(value).expanduser()
+        return drive_path(value).expanduser()
     except RuntimeError:  # No HOME and no account to take it from, or no such user.
         raise ValueError(f"There is no home folder for {value}: write the whole path") from None
+
+
+def repo_alias(path: str, config: dict) -> str | None:
+    aliases = config.get("repo_aliases")
+    if not aliases:
+        return None
+    key = path_key(path)
+    for prefix, repo in sorted(aliases.items(), key=lambda p: -len(path_key(p[0]))):
+        if key == path_key(prefix) or key.startswith(path_key(prefix) + "/"):
+            return repo
+    return None
 
 
 def repo_name(cwd: str | None, source: dict, config: dict, fallback: str | None = None,
               folder: Callable[[str], str] | None = None) -> str:
     if source.get("repo"):
         return source["repo"]
-    if cwd:
-        key = path_key(cwd)
-        aliases = sorted(config.get("repo_aliases", {}).items(), key=lambda p: -len(path_key(p[0])))
-        for path, repo in aliases:
-            prefix = path_key(path)
-            if key == prefix or key.startswith(prefix + "/"):
-                return repo
-    if fallback is not None:
-        return fallback
-    # A truthy cwd is a str by now; an empty one of another type could not be looked up in a cache.
-    return (folder or repo_fallback)(cwd) if cwd else "unattributed"
+    named = repo_alias(cwd, config) if cwd else None
+    if named is None:
+        # A truthy cwd is a str by now; an empty one of another type could not be looked up in a cache.
+        found = fallback if fallback is not None else (folder or repo_fallback)(cwd) if cwd else UNATTRIBUTED
+        # An alias on the main repository also names its worktrees elsewhere.
+        named = repo_alias(found, config) if found != UNATTRIBUTED else None
+        return found if named is None else named
+    return named
+
+
+def looked_at(path: Path) -> os.stat_result | None:
+    """None when it is not there. Any other error is the caller's: Path.exists() hides it in Python 3.14 alone."""
+    try:
+        return os.stat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+
+
+def main_repository(folder: Path) -> Path:
+    """The main repository of a linked worktree, there or not; any other folder is its own. A worktree's `.git` is
+    a file of one line, `gitdir: <Git folder of the main repository>/worktrees/<name>`. It is only text from a folder
+    that may be anybody's: no command is run, and nothing that it names is opened. Git writes `commondir` in the
+    folder of a worktree and not in that of a repository, so one that is there without it is a repository."""
+    pointer = folder / ".git"
+    try:
+        if not stat.S_ISREG(os.stat(pointer).st_mode):  # Opening a pipe would wait for ever.
+            return folder
+        with pointer.open("rb") as stream:
+            data = stream.read(4097)
+        line = data.decode().rstrip("\r\n")
+    except (OSError, ValueError):
+        return folder
+    if len(data) > 4096 or not line.startswith("gitdir: ") or "\n" in line or "\0" in line:
+        return folder
+    pointed = Path(os.path.normpath(folder / drive_path(line[8:])))  # Git does not expand `~` here.
+    # Not a submodule called worktrees/x, nor a damaged line that stays beside the folder.
+    if pointed.parent.name != "worktrees" or "/.git/modules/" in str(pointed) or pointed.parent in (folder, folder.parent):
+        return folder
+    try:
+        if looked_at(pointed) and not looked_at(pointed / "commondir"):
+            return folder
+    except (OSError, ValueError):  # Closed to this user: the text decides, as when it is gone.
+        pass
+    common = pointed.parent.parent
+    return common.parent if common.name in (".git", ".bare") else common  # The last, of a bare repository.
+
+
+def repo_key(folder: Path) -> str:
+    return path_key(str(main_repository(folder))) or "/"
 
 
 def repo_fallback(cwd: str | None) -> str:
     # Discovery labels are paths; no speculative decoding of .claude directory names.
     # Capture this even when an alias wins, so removing it can be replayed without a live cwd.
+    # In doubt it is unattributed, which is not remembered.
     if cwd:
         candidate = local_path(cwd)
-        if candidate.is_dir():
-            for parent in (candidate, *candidate.parents):
-                if (parent / ".git").exists():
-                    return path_key(str(parent))
-    return "unattributed"
+        try:
+            state = looked_at(candidate)
+            if state and stat.S_ISDIR(state.st_mode):
+                for parent in (candidate, *candidate.parents):
+                    if looked_at(parent / ".git"):
+                        return repo_key(parent)
+        except (OSError, ValueError):
+            pass
+    return UNATTRIBUTED
+
+
+class Folders:
+    """The repository of each working folder, for one ingest. The memory is what the receipts of earlier ingests
+    hold: a file keeps the first repository that each of its folders named. For a folder that is gone and that this
+    file never saw, the answer is inferred: it is marked, teaches nothing, and gives way once the folder answers."""
+    def __init__(self, rows: list[dict]):
+        self.look = cache(repo_fallback)
+        self.main = cache(lambda name: repo_key(Path(name)))
+        self.files: dict[str, tuple[dict, dict]] = {}  # By id and by path: a renamed registration changes the id.
+        self.others: dict[str, set[str]] = {}  # What all the files saw of each folder.
+        earlier: dict[str, set[str]] = {}  # Of a log rotated before `folders` was stored: a worktree's own name.
+        for row in rows:
+            if row["sha256"] is not None:
+                self.files[row["id"]] = self.files[row.get("real_path", row["path"])] = own = self.stored(row)
+                for cwd, repo in own[0].items():
+                    (self.others if "folders" in row else earlier).setdefault(cwd, set()).add(repo)
+        self.others = {**earlier, **self.others}
+
+    def stored(self, row: dict) -> tuple[dict[str, str], dict[str, str]]:
+        """What the folders named, and what was inferred. A receipt that cannot be read teaches nothing."""
+        seen, inferred = {}, {}
+        try:
+            marked = row["folders"].get("inferred", ()) if "folders" in row else ()
+            for inputs in (pair["inputs"] for pair in row["receipt"]["attribution"]):
+                cwd, repo = inputs["cwd"], inputs["fallback"]
+                if not isinstance(cwd, (str, type(None))) or not isinstance(repo, str):
+                    return {}, {}
+                if cwd and repo not in ("", UNATTRIBUTED):
+                    # Without `folders`, an earlier version stored it: a worktree had its own name.
+                    (inferred if cwd in marked else seen)[cwd] = repo if "folders" in row else self.main(repo)
+        except SHAPE_ERRORS:
+            return {}, {}
+        return seen, inferred
+
+    def of(self, source_id: str, path: Path) -> tuple[dict, dict]:
+        return self.files.get(source_id) or self.files.get(str(path)) or ({}, {})
+
+    def repository(self, own: tuple[dict, dict], cwd: str | None) -> str:
+        seen, inferred = own
+        if cwd in seen:
+            return seen[cwd]
+        now = self.look(cwd)
+        if now != UNATTRIBUTED or not cwd:
+            return now
+        others = self.others.get(cwd, ())
+        return inferred.get(cwd) or (next(iter(others)) if len(others) == 1 else self.above(seen, cwd))
+
+    def above(self, seen: dict[str, str], cwd: str) -> str:
+        """What the same file saw of the nearest folder above, unless a folder on the way that is still there names
+        another repository, or it is the home folder, which can hold many others."""
+        known, met = {path_key(folder): repo for folder, repo in seen.items()}, set()
+        folder = Path(path_key(cwd))
+        for parent in map(str, (folder, *folder.parents)) if known else ():
+            met.add(self.look(parent))
+            if parent in known:
+                repo = known[parent]
+                return repo if met <= {UNATTRIBUTED, repo} and repo != path_key(os.path.expanduser("~")) else UNATTRIBUTED
+        return UNATTRIBUTED
+
+    def marks(self, own: tuple[dict, dict], receipt: dict, source: dict, config: dict) -> dict[str, list[str]]:
+        """What the folders do not confirm today. `inferred`: the working folders whose answer is. The others hold names
+        of repositories: `guessed`, inferred; `gone`, remembered of a folder that names none now; `other`, of one that
+        names another. Not those that the registration or an alias on the folder gives."""
+        found: dict[str, set[str]] = {}
+        for pair in receipt["attribution"]:
+            cwd, repo = pair["inputs"]["cwd"], pair["inputs"]["fallback"]
+            if not cwd or repo == UNATTRIBUTED:
+                continue
+            try:
+                now = self.look(cwd)
+            except ValueError:  # `~name` of an account that is gone.
+                now = UNATTRIBUTED
+            if now == repo:
+                continue
+            inferred = now == UNATTRIBUTED and cwd not in own[0]
+            if inferred:
+                found.setdefault("inferred", set()).add(cwd)
+            if not source.get("repo") and repo_alias(cwd, config) is None:
+                found.setdefault("guessed" if inferred else "gone" if now == UNATTRIBUTED else "other", set()).add(pair["result"]["repo"])
+        return {kind: sorted(names) for kind, names in sorted(found.items())}
 
 
 def provider(model: str, source: dict, recorded: str | None = None) -> tuple[str, str]:
@@ -854,7 +995,7 @@ def ingest(store: Store, config: dict, progress=None, full: bool = False) -> dic
     validate_config(config)
     store.put_config(config, {"state": "running", "registered_sources": len(config["sources"])})
     imported, failed, unread_files, unchanged_files, unnoticed = 0, 0, 0, 0, 0
-    folder = cache(repo_fallback)  # For this ingest alone: the next one looks again.
+    folders = None  # For this ingest alone: the next one looks again.
     for source in config["sources"]:
         primary = source.get("accounting_role", "corroborating" if source["kind"] == "router" else "primary") == "primary"
         store.replay_receipts(source, config)
@@ -866,11 +1007,12 @@ def ingest(store: Store, config: dict, progress=None, full: bool = False) -> dic
                 root.update(health="error", type="unknown")
         missing = [local_path(value) for value, root in zip(source.get("roots", []), roots) if root["health"] != "healthy"]
         known = {s["id"]: s for s in store.sources(include_retired=True)}
+        folders = folders or Folders([*store.former_sources(), *known.values()])  # As they were before this ingest.
         seen: set[str] = set()
         failed_imports: set[str] = set()
         unread = 0  # Never captured, compressed only, without zstd.
         rules = reading_rules(source, config)
-        kept: dict[str, list] = {}  # Not read: the roots that match each now.
+        kept: dict[str, tuple[list, dict]] = {}  # Not read: the roots that match each now, and Folders.marks().
         again: list[tuple] = []  # Read only because of `full`.
         for path in missing:
             path = str(path)
@@ -900,9 +1042,11 @@ def ingest(store: Store, config: dict, progress=None, full: bool = False) -> dic
                         unread += known.get(source_id, {}).get("sha256") is None
                         continue
                     read = {"files": files, "rules": rules} if files and rules else None
+                    own = folders.of(source_id, path)
+                    folder = partial(folders.repository, own)
                     skipped = unchanged(known.get(source_id), read, folder)
                     if skipped and not full:
-                        kept[source_id] = provenance.get(str(path), [])
+                        kept[source_id] = provenance.get(str(path), []), folders.marks(own, known[source_id]["receipt"], source, config)
                         continue
                     stored = store.file_content(source_id) if skipped else None
                     for physical in forms:
@@ -928,6 +1072,7 @@ def ingest(store: Store, config: dict, progress=None, full: bool = False) -> dic
                                           **({"codex_copy": parsed.codex_copy} if parsed.codex_copy else {}),
                                           "membership_settings": membership_settings(source),
                                           "role_metadata": "sidecar agentType or explicit configuration", "bytes": before.st_size,
+                                          "folders": folders.marks(own, parsed.receipt, source, config),
                                           **({"read": read} if read else {})}, primary, parsed.quota)
                     imported += 1
                     if skipped:
