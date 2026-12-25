@@ -16,7 +16,7 @@ Commands are written as `python3 audit.py ...`, which runs from a checkout. With
 | `runs` | The runs with the highest list estimate |
 | `context` | How large the requests are |
 | `categories` | The list estimate split into fresh input, cache and output |
-| `quota` | How much of each limit is used, and at what pace |
+| `quota` | How much of each limit is used, at what pace, and what used it |
 | `note-quota` | Records how much of a limit is used, typed or from Claude Code's status line |
 
 ## One command
@@ -40,7 +40,12 @@ example-app  openai     lead           6      1.0  240.0K    5.4K          —  
 Data: /home/you/.workflow-auditor
 Visual page: workflow-auditor html --output workflow-auditor.html
 All history, by model: workflow-auditor report --group-by repo,model
+
+Codex, weekly limit      57% used, 44% of the week gone: 13 points above an even pace
+Claude Code does not log its percentage; `workflow-auditor note-quota --help` shows how to record it
 ```
+
+The last lines are the weekly limits that are known; [`quota`](#how-much-of-a-limit-is-used) says more.
 
 **The first run reads all your history, so it can take long; a later run reads only the files that
 changed.** On a terminal, stderr shows how many files are done. Ctrl-C keeps the files already imported;
@@ -256,14 +261,27 @@ so run `ingest` first. Claude Code and z.ai do not: record theirs with `note-quo
 Claude Code, weekly limit  63% used, 70% of the week gone: 7 points below an even pace
   read 15 min ago        window Sat 19 Dec 14:00 to Sat 26 Dec 14:00
   runs out               it lasts at either pace
+  what used Claude Code, by list price (an estimate, of the logged use)
+    repository           shop-api 86%   docs 14%
+    model                claude-opus-5-6 86%   claude-sonnet-5-6 14%
 Claude Code, 5 hours     24% used, resets Thu 24 Dec 14:00
   read 15 min ago
 Codex, weekly limit      57% used, 44% of the week gone: 13 points above an even pace
   read 60 min ago        window Mon 21 Dec 09:00 to Mon 28 Dec 09:00
   runs out               at this week's average, about Sat 26 Dec 19:00, 38 h before the reset;
                          at the pace of the last 24 hours, about Sat 26 Dec 03:00, 2 days before the reset
-A percentage covers the whole account, other machines and chat included.
+  what used Codex, by list price (an estimate, of the logged use)
+    repository           shop-api 65%   billing 27%   unattributed 8%
+    model                gpt-6.2-sol 92%   gpt-6.1-sol 8%
+A percentage covers the whole account, other machines and chat included; the shares cover only the logs read here.
 ```
+
+**What used Codex** or Claude Code splits its logged use between the start of the window and the reading, as
+`report` does for the same dates, by list price; after a fall of the percentage it counts from the fall. It is an
+estimate: how a provider weighs each model is not known, so 65% of the logged use is not 65% of the percentage
+used. A model without a price is named and left out; "partial" says what could not be read. A line shows the first
+names and adds the others up; `used_by` in JSON has them all, and the roles. The shares are of all the provider's
+use, also under a limit with its own name; limits with the same dates show them once. `--live` has none.
 
 `--live` reads Codex's newest sessions instead. With `--live --margin 2` it exits 1 when the limit is used up
 or use is more than 2 points above an even pace now, 0 when it is not, and 2 without a reading: a script can

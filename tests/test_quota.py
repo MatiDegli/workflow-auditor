@@ -16,7 +16,6 @@ from workflow_auditor.quota import limits, over, plain, text
 from workflow_auditor.quota_notes import KEYS
 from workflow_auditor.store import Store
 
-REPO = Path(__file__).resolve().parent.parent
 HOUR, WEEK = 3600, 10080
 START = 1_797_732_000  # 2026-12-20T02:00:00Z
 RESETS = START + 7 * 24 * HOUR
@@ -336,8 +335,7 @@ class CommandTests(QuotaCase):
             self.assertEqual(self.run_quota(*wrong)[0], 2, wrong)
 
 
-class NotedTests(QuotaCase):
-    """What `note-quota` wrote, beside the database or without it."""
+class NotedCase(QuotaCase):
     def setUp(self):
         super().setUp()
         self.notes = self.root / "home/quota.jsonl"
@@ -353,6 +351,9 @@ class NotedTests(QuotaCase):
         self.assertEqual(code, 0, err)
         return json.loads(out)["limits"], err
 
+
+class NotedTests(NotedCase):
+    """What `note-quota` wrote, beside the database or without it."""
     def codex(self, *readings):
         self.rollout("a", *readings)
         self.ingest()
@@ -459,20 +460,6 @@ class NotedTests(QuotaCase):
             self.assertEqual((code, "used since: unknown" in out, "No reading of a current limit" in out), (0, bool(resets), not resets))
             known, _ = self.found("--provider", "anthropic", hours=hours)
             self.assertEqual([(l["state"], l["resets"]) for l in known], [("reset", resets)] if resets else [])
-
-    def test_the_example_of_the_documentation(self):
-        """Fault: the output changed and docs/commands.md shows the old one."""
-        zone = os.environ.get("TZ")
-        self.addCleanup(lambda: (os.environ.pop("TZ") if zone is None else os.environ.update(TZ=zone), time.tzset()))
-        os.environ["TZ"] = "UTC"
-        time.tzset()
-        self.rollout("a", (81, 31), (105, 57), resets=START + 199 * HOUR)  # At 105 h it is Thursday 24, 11:00.
-        self.ingest()
-        for hours, percent in ((81.75, 54), (105.75, 63)):
-            self.note(hours, percent, resets=START + 156 * HOUR)
-        self.note(105.75, 24, minutes=300, resets=START + 108 * HOUR)
-        section = (REPO / "docs/commands.md").read_text(encoding="utf-8").split("## How much of a limit is used")[1]
-        self.assertEqual(self.run_quota("--db", self.db, hours=106)[:2], (0, section.split("```text\n")[1].split("```")[0]))
 
 
 if __name__ == "__main__":

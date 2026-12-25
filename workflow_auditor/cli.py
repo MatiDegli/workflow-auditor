@@ -538,6 +538,7 @@ def overview() -> int:
         since, until = week(datetime.now(timezone.utc))
         try:
             result = report(store, Selection(since, until))
+            weekly = quota.weekly_lines(store, any(g["group"]["provider"] == "anthropic" for g in result["groups"]), time.time())
         finally:
             store.close()
     # On the page too: the status knows neither, and a page kept in a file has no stderr beside it.
@@ -553,6 +554,8 @@ def overview() -> int:
     page += (f"\nData: {folder.folder()}\n"
              f"Visual page: {command} html --output workflow-auditor.html\n"
              f"All history, by model: {command} report --group-by repo,model\n")
+    if weekly:
+        page += "\n" + "\n".join(weekly) + "\n"
     encoding = sys.stdout.encoding or "utf-8"  # A folder's name may not fit the locale's.
     page = page.encode(encoding, "backslashreplace").decode(encoding)
     try:
@@ -653,14 +656,16 @@ def main(argv: list[str] | None = None) -> int:
             return quota.live(args, next(root for kind, _, root in usual_folders() if kind == "codex"), time.time())
         elif args.command == "quota":
             trouble: list[str] = []
-            if args.db or args.provider in (None, "openai"):  # The database holds no reading of the others.
-                try:
-                    db = args.db or default_database()
-                    store = Store(db, readonly=True)
-                except (ValueError, OSError) as exc:
-                    if args.db:  # Named by hand: a mistake in the path must not pass for no use.
-                        raise
+            try:
+                db = args.db or default_database()
+                store = Store(db, readonly=True)
+            except (ValueError, OSError) as exc:
+                if args.db:  # Named by hand: a mistake in the path must not pass for no use.
+                    raise
+                if args.provider in (None, "openai"):
                     trouble.append(str(exc))
+                elif os.path.lexists(folder.database()):  # Of the others it holds no reading, only what used the limits.
+                    say(f"What used the limits is not shown: {exc}")
             code = quota.recorded(args, store, trouble, time.time())
             name_database(db if store and not args.db else None)
             return code

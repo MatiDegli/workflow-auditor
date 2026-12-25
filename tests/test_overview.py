@@ -1,11 +1,13 @@
 """The command without arguments, its progress and Ctrl-C. Every test has a HOME of its own."""
-from datetime import datetime, timezone
+from contextlib import closing
+from datetime import datetime, timedelta, timezone
 from unittest import mock
 import io
 import json
 import os
 import shlex
 import shutil
+import sqlite3
 import subprocess
 import sys
 import unittest
@@ -129,6 +131,60 @@ class BareCommandTests(OverviewCase):
         day = lambda d, h=0: datetime(2026, 10, d, h, tzinfo=timezone.utc)
         for hour in (0, 23):
             self.assertEqual(overview.week(day(20, hour)), (day(14).timestamp(), day(21).timestamp()))
+
+    def test_the_weekly_limits_end_the_page(self):
+        """Fault: a limit is hidden or said in other words than `quota` or docs/, one of hours is shown, the way to
+        record Claude's is said without its use or beside its reading, or a page without limits changed."""
+        at = datetime(2026, 10, 20, 12, tzinfo=timezone.utc).timestamp()
+        self.enterContext(mock.patch('time.time', return_value=at + 3600))
+        self.enterContext(mock.patch('workflow_auditor.quota.started_as', return_value='workflow-auditor'))
+        hint = 'Claude Code does not log its percentage; `workflow-auditor note-quota --help` shows how to record it'
+        self.assertTrue(self.ok()[0].endswith(' report --group-by repo,model\n\n' + hint + '\n'))
+        limits = {'limit_id': 'codex', 'primary': {'used_percent': 3, 'window_minutes': 300, 'resets_at': at + 7200},
+                  'secondary': {'used_percent': 57, 'window_minutes': 10080, 'resets_at': at + 94 * 3600}}
+        self.codex(data=json.dumps({'type': 'event_msg', 'timestamp': '2026-10-20T12:00:00Z', 'payload': {
+            'type': 'token_count', 'info': None, 'rate_limits': limits}}).encode() + b'\n')
+        shutil.rmtree(self.own)
+        lines = self.ok()[0].split('\n\n')[-1]
+        first, second = lines.splitlines()
+        self.assertEqual((first, second), ('Codex, weekly limit      57% used, 44% of the week gone: 13 points above an even pace', hint))
+        with open(os.path.join(REPO, 'docs/commands.md'), encoding='utf-8') as docs:
+            self.assertIn('\n\n' + lines + '```', docs.read())
+        self.assertIn(first + '\n', self.ok('quota')[0])
+        self.ok('note-quota', '--provider', 'anthropic', '--used', '50', '--resets', '2026-10-24T00:00:00Z')
+        self.assertRegex(self.ok()[0], r'\n\nClaude Code, weekly limit  50% .*\nCodex, weekly limit      57% .*\n\Z')
+        (self.own / 'quota.jsonl').unlink()
+        (self.home / '.claude/projects/one/s1.jsonl').unlink()
+        shutil.rmtree(self.own)
+        self.assertTrue(self.ok()[0].endswith('\n\n' + first + '\n'))  # No use of Claude.
+        self.codex()  # No reading.
+        self.assertTrue(self.ok()[0].endswith(' report --group-by repo,model\n'))
+
+    def test_limits_that_cannot_be_read_never_stop_the_page(self):
+        """Fault: a damaged file or table of the limits fails the command, or is said on the page or not at all."""
+        self.ok()
+        notes = self.own / 'quota.jsonl'
+        notes.write_text('[' * 10**5 + '\n')
+        out, err = self.ok()
+        self.assertEqual(err, 'Skipped 1 damaged row of quota.jsonl, which note-quota writes\n')
+        self.assertNotIn('note-quota', out)  # The damaged row may be the reading of Claude.
+        notes.unlink()
+        notes.symlink_to(self.root / 'elsewhere')
+        self.assertRegex(self.ok()[1], r'\ACannot read what note-quota recorded: .* is not a regular file.*\n\Z')
+        read, write = os.pipe()
+        os.close(read)
+        with open(write, 'wb') as cut, open('/dev/full', 'wb') as full:
+            for stderr in (cut, full):
+                run = subprocess.run([sys.executable, 'audit.py'], cwd=REPO, stdout=subprocess.PIPE, stderr=stderr, timeout=60)
+                self.assertEqual((run.returncode, run.stdout.count(b'\nVisual page: ')), (0, 1))
+        notes.unlink()
+        self.ok('note-quota', '--provider', 'anthropic', '--used', '50', '--resets', f'{datetime.now(timezone.utc) + timedelta(days=2):%Y-%m-%dT%H:%MZ}')
+        closed = self.process('quota >&-')
+        self.assertEqual((closed.communicate(timeout=60)[1].count(b'Traceback'), closed.returncode), (0, 0))
+        with closing(sqlite3.connect(self.own / 'history.sqlite')) as db:
+            db.execute('DROP TABLE quota')
+        with mock.patch('workflow_auditor.cli.import_logs', side_effect=OSError('invented')):
+            self.assertIn("\nCodex's limits are not shown: This database holds no readings", self.ok()[1])
 
     def test_a_compressed_rollout(self):
         """Fault: without zstd it vanishes from a report that says ready."""

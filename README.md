@@ -97,12 +97,12 @@ What it does not know, it says: the price lists have no price for GLM, so its co
 
 | Command | What it gives |
 | --- | --- |
-| `workflow-auditor` | Imports what changed and prints the last 7 days |
+| `workflow-auditor` | Imports what changed and prints the last 7 days, and the weekly limits it knows |
 | `workflow-auditor html --output FILE` | The visual report; add `--hide-names` before you share it |
 | `workflow-auditor report --group-by repo,model` | All history, grouped as you choose |
 | `workflow-auditor series --since DATE --until DATE --every day` | The same figures per day; also `1h`, `week` or `month` |
 | `workflow-auditor runs --format markdown` | The runs with the highest list price |
-| `workflow-auditor quota` | How much of each limit is used, and when it would run out |
+| `workflow-auditor quota` | How much of each limit is used, when it would run out, and what used it |
 
 A `DATE` has a time and a zone, such as `2026-10-20T00:00:00Z`. [All the commands][commands] also covers
 comparing two periods, your own task labels, the size of requests and the price of cached tokens.

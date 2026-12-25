@@ -1,6 +1,7 @@
 """How much of each limit is used and at what pace: the `quota` command. It only reads."""
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Iterable
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -8,11 +9,16 @@ from pathlib import Path
 import argparse
 import json
 import math
+import os
 import sqlite3
 import sys
+import threading
 
 from .adapters import SHAPE_ERRORS, local_path, recorded_time
-from .overview import started_as
+from .overview import say, started_as
+from .present import clean, short_names, tokens
+from .query import Selection, report
+from .status_words import explain, missing
 from .quota_notes import PROVIDERS, noted
 from .quota_readings import COPIED, MARGIN, QuotaReadings
 from .store import Store
@@ -22,7 +28,9 @@ FALL = 2  # Points: parallel sessions report up to 1 point late, so a smaller fa
 LEAST = 10  # Percent used below which a run-out date jumps too much to be shown.
 NEAR = 3  # Points between the readings on both sides of a day ago: with more, the use of the last 24 hours is a guess.
 TRIES = 50  # Sessions that --live opens to find a window of a day or more of Codex's own limit.
-TIMES = {"as_of", "at", "starts", "resets", "fell_at", "window_average", "last_24_hours", "topped_up_at"}
+SHOWN, UNPRICED = 5, 3  # Names in a line of the shares, and models without a price.
+PATIENCE = 3  # Seconds of work before a word about it.
+TIMES = {"as_of", "since", "until", "at", "starts", "resets", "fell_at", "window_average", "last_24_hours", "topped_up_at"}
 NAMES = {"openai": "Codex", "anthropic": "Claude Code"}
 # The sources that the reports choose. A fork repeats its parent's readings, dated at its own start: they would make
 # an old percentage look new. The first condition is for speed: most sources are neither left out nor forks.
@@ -181,6 +189,63 @@ def last_sessions(folder: Path, now: float) -> list[tuple]:
     return rows
 
 
+def used_by(store: Store, provider: str, since: float, until: float) -> dict | None:
+    """The shares of the provider's logged use, by the list price that `report` gives as its share; None without use."""
+    result = report(store, Selection(since, until, providers=(provider,), group_by=("repo", "model", "role")))
+    summary, coverage = result["summary"], result["coverage"]
+    prices, unpriced = summary["list_estimates"], coverage.get("unpriced_models", [])
+    notes = [sentence for sentence, _ in explain(result)] if result["status"] == "partial" else []
+    if coverage["omitted"]["aggregate_crosses_boundary"]:
+        notes += missing(result)[-1:]
+    if summary["unpriced_events"] and not unpriced:  # Without a price book no model is named.
+        notes += missing(result)[:1]
+    if len(prices) > 1:
+        notes.append("This use has prices in more than one unit, so there are no shares.")
+    whole = Decimal(prices[0]["known_max"]) if len(prices) == 1 else 0
+    if not summary["events"] or not (whole or unpriced or notes):
+        return None
+    shares: dict[str, Counter] = {key: Counter() for key in ("repo", "model", "role")}
+    for group in result["groups"] if whole else ():
+        for key, names in shares.items():
+            names[group["group"][key]] += sum(Decimal(price["known_max"]) for price in group["list_estimates"])
+    return {"basis": "list_estimate", "status": result["status"], "since": since, "until": until,
+            **{key: [{"name": name, "share": float(amount / whole)} for name, amount in names.most_common() if amount]
+               for key, names in shares.items()},
+            "unpriced_models": unpriced, "notes": notes}
+
+
+def add_shares(store: Store, found: list[dict]) -> None:
+    """`used_by` for each weekly limit: from the start of the window in force, or its last fall, to its reading."""
+    windows: dict[tuple, list[dict]] = {}
+    for limit in found:
+        since, until = int(limit["fell_at"] or limit["starts"]), int(limit["reading"]["at"]) + 1  # The record of the reading holds use too.
+        # A reset given late by some seconds, or rounded up, can put the start after the reading.
+        if limit["window_minutes"] == WEEK and limit["state"] != "reset" and since < until:
+            windows.setdefault((limit["provider"], since, until), []).append(limit)
+    slow = threading.Timer(PATIENCE, aside, ["Reading the logged use, to show what used each weekly limit."])
+    slow.start()
+    try:
+        with store.read_snapshot():  # One load for all the limits.
+            for (provider, *dates), those in windows.items():
+                try:
+                    shares = used_by(store, provider, *dates)
+                except (ValueError, KeyError, TypeError, sqlite3.Error) as exc:  # A damaged database gives any of them.
+                    aside(f"What used {NAMES.get(provider, provider)} is not shown: {exc}")
+                    continue
+                for limit in those if shares else ():
+                    limit["used_by"] = shares
+    finally:
+        slow.cancel()
+
+
+def aside(words: str) -> None:
+    """Say it on stderr. One that is full or cut does no harm to what goes to stdout, now or at exit."""
+    try:
+        say(words)
+    except OSError:
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stderr.fileno())
+
+
 def exceeds(used: float, elapsed: float, margin: float) -> bool:
     return used >= 100 or used > elapsed + margin
 
@@ -204,12 +269,31 @@ def plain(value: object, key: str = "") -> object:
         return [plain(v) for v in value]
     if key in TIMES and isinstance(value, (int, float)):
         return f"{datetime.fromtimestamp(int(value), timezone.utc):%Y-%m-%dT%H:%M:%SZ}"
-    return round(value, 1) if isinstance(value, float) else value
+    return round(value, 4 if key == "share" else 1) if isinstance(value, float) else value
 
 
 def span(seconds: float) -> str:
     size, unit = next((s, u) for s, u in ((DAY, "days"), (3600, "h"), (60, "min")) if seconds >= 2 * s or s == 60)
     return f"{seconds / size:.0f} {unit}"
+
+
+def shares_text(used: dict) -> list[tuple[str, str]]:
+    """The lines of `used_by`: a label and its words. The roles are in JSON alone."""
+    lines, paths = [], short_names([row["name"] for row in used["repo"]])
+    for key, label in (("repo", "repository"), ("model", "model")):
+        rows = [(paths.get(row["name"], row["name"]) if key == "repo" else row["name"], row["share"]) for row in used[key]]
+        first = [row for n, row in enumerate(rows) if n < SHOWN - (len(rows) > SHOWN) or row[0] in ("unattributed", "unknown")]
+        if len(first) < len(rows):
+            first.append(("others", sum(share for _, share in rows) - sum(share for _, share in first)))
+        if rows:
+            lines.append((label, "   ".join(f"{clean(name)} " + ("<1%" if share < 0.005 else f"{share:.0%}") for name, share in first)))
+    if used["unpriced_models"]:
+        more = len(used["unpriced_models"]) - UNPRICED
+        lines.append(("without a price", "; ".join(
+            f"{clean(m['model'])} ({m['unpriced_events']:,} event{'s' * (m['unpriced_events'] != 1)}, "
+            f"{tokens(m['known_input_tokens'] + m['known_output_tokens'])} tokens)" for m in used["unpriced_models"][:UNPRICED])
+            + (f" and {more} more" if more > 0 else "")))
+    return lines + [("partial" if used["status"] == "partial" else "not in the shares", note) for note in used["notes"]]
 
 
 def text(found: list[dict], now: float, margin: float | None = None) -> str:
@@ -226,7 +310,7 @@ def text(found: list[dict], now: float, margin: float | None = None) -> str:
         return (f"now {elapsed:.1f}% of it gone, " + ("used up, so over any margin" if percent >= 100 else
                 ("" if exceeds(percent, elapsed, margin) else "not ") + f"over the margin of {margin:g}"))
 
-    lines = []
+    lines, shown = [], []
 
     def line(label: str, words: str) -> None:
         lines.append(f"{label:<23}  {words}")
@@ -279,9 +363,17 @@ def text(found: list[dict], now: float, margin: float | None = None) -> str:
         if judged:
             line("  margin", "the window that was read has ended, so it closes nothing" if limit["state"] == "reset"
                  else f"the {week}: " + gate(reading["used_percent"], limit["elapsed_percent_now"]))
+        shares = limit.get("used_by")
+        if shares and id(shares) not in shown:  # Limits of one provider and window have the same shares: said once.
+            shown.append(id(shares))
+            lines.append(f"  what used {NAMES.get(limit['provider'], limit['provider'])}"
+                         + (f" since {day(shares['since'])}" if limit["fell_at"] else "") + ", by list price (an estimate, of the logged use)")
+            for label, words in shares_text(shares):
+                line("    " + label, words)
     if not found:
         lines.append("Every window that was read ended long ago; used since: unknown.")
-    return "\n".join([*lines, "A percentage covers the whole account, other machines and chat included.", ""])
+    logged = "; the shares cover only the logs read here" if shown else ""
+    return "\n".join([*lines, f"A percentage covers the whole account, other machines and chat included{logged}.", ""])
 
 
 def options(command: argparse.ArgumentParser, db_help: str) -> None:
@@ -299,31 +391,57 @@ def show(args: argparse.Namespace, found: list[dict], now: float) -> None:
     if args.format == "json":
         print(json.dumps(plain({"schema": "workflow_auditor.quota.v1", "as_of": now, "limits": found}), indent=2))
     else:
-        print(text(found, now, args.margin), end="")
+        words, encoding = text(found, now, args.margin), getattr(sys.stdout, "encoding", None) or "utf-8"  # A name may not fit it.
+        print(words.encode(encoding, "backslashreplace").decode(encoding), end="")
+
+
+def recorded_notes(trouble: list[str]) -> list[tuple]:
+    try:
+        notes, damaged = noted()
+    except (OSError, ValueError) as exc:
+        trouble.append(f"Cannot read what note-quota recorded: {exc}")
+        return []
+    if damaged:
+        trouble.append(f"Skipped {damaged} damaged row{'s' * (damaged != 1)} of quota.jsonl, which note-quota writes")
+    return notes
+
+
+def weekly_lines(store: Store, claude: bool, now: float) -> list[str]:
+    """For the command without arguments: a line for each weekly limit, and how to record Claude's when it has use and
+    no reading. Whatever fails is a line on stderr: the report is what was asked for."""
+    rows, trouble = [], []
+    try:
+        rows = stored(store, now)
+    except ValueError as exc:
+        aside(f"Codex's limits are not shown: {exc}")
+    found = limits(rows + recorded_notes(trouble), now)
+    lines = [text([limit], now).partition("\n")[0] for limit in found if limit["window_minutes"] == WEEK]
+    if claude and not trouble and not any(l["provider"] == "anthropic" for l in found):
+        lines.append(f"Claude Code does not log its percentage; `{started_as()} note-quota --help` shows how to record it")
+    for words in trouble:
+        aside(words)
+    return lines
 
 
 def recorded(args: argparse.Namespace, store: Store | None, trouble: list[str], now: float) -> int:
     """The limits of the database and those of `note-quota`, together. `trouble` holds what could not be read so far:
     it is said on stderr, and is an error only when no limit is left to show."""
-    rows, notes = [], []
+    rows = []
     if store and args.provider in (None, "openai"):
         try:
             rows = stored(store, now)
         except ValueError as exc:
             trouble.append(str(exc))
     codex = len(trouble)
-    try:
-        notes, damaged = noted()
-        if damaged:
-            trouble.append(f"Skipped {damaged} damaged row{'s' * (damaged != 1)} of quota.jsonl, which note-quota writes")
-        elif trouble and not notes:
-            trouble.append(f"to record a limit yourself, see `{started_as()} note-quota --help`")
-    except (OSError, ValueError) as exc:
-        trouble.append(f"Cannot read what note-quota recorded: {exc}")
+    notes = recorded_notes(trouble)
+    if trouble and len(trouble) == codex and not notes:
+        trouble.append(f"to record a limit yourself, see `{started_as()} note-quota --help`")
     found = limits([r for r in rows + notes if args.provider in (None, r[1])], now)
     if trouble and not found:
         raise ValueError("; ".join(trouble))
     trouble[:codex] = [f"Codex's limits are not shown: {words}" for words in trouble[:codex]]
+    if store:
+        add_shares(store, found)
     if found or args.format == "json":
         show(args, found, now)
     else:
