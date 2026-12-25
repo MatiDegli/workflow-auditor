@@ -135,7 +135,7 @@ class UnpricedModelsTests(unittest.TestCase):
                                      ('series-json', 'series', ['--every', '1h', '--format', 'json']),
                                      ('series-markdown', 'series', ['--every', '1h', '--format', 'markdown']),
                                      ('compare-markdown', 'compare', [*COMPARE, '--format', 'markdown'])):
-            yield name, self.cli(command, *RANGE, *extra).replace(str(self.root), '<TMP>')
+            yield name, self.cli(command, *RANGE, *extra, '--activity', 'buckets').replace(str(self.root), '<TMP>')
 
     def test_only_the_model_missing_from_the_book_is_listed(self):
         self.put([event('a'), event('b'), event('c', 'example-model')])

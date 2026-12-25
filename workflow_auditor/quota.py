@@ -251,7 +251,8 @@ def last_sessions(folder: Path, now: float) -> list[tuple]:
 
 def used_by(store: Store, provider: str, since: float, until: float) -> dict | None:
     """The shares of the provider's logged use, by the list price that `report` gives as its share; None without use."""
-    return shares_of(report(store, Selection(since, until, providers=(provider,), group_by=("repo", "model", "role"))), since, until)
+    # It shows no hours: blocks are the quickest that give the same status.
+    return shares_of(report(store, Selection(since, until, providers=(provider,), group_by=("repo", "model", "role"), activity="buckets")), since, until)
 
 
 def shares_of(result: dict, since: float, until: float, keys: tuple = ("repo", "model", "role")) -> dict | None:

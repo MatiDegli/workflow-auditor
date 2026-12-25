@@ -61,7 +61,7 @@ subagent, a Codex rollout and a GLM attempt report, all under the repository nam
 ```bash
 mkdir -p data
 python3 audit.py ingest --config examples/history/sources.json --db data/example.sqlite
-python3 audit.py report --db data/example.sqlite --group-by provider,role --format markdown
+python3 audit.py report --db data/example.sqlite --group-by provider,role --activity buckets --format markdown
 python3 validate_history.py --fixtures examples/history --db data/example.sqlite
 ```
 
@@ -86,7 +86,8 @@ Activity method: occupied_request_buckets_v1. Parallel agents add to agent-hours
 | provider=z.ai, role=unknown       |      1 |     unknown |        12000 |           700 | unpriced                                       |
 ```
 
-A GLM attempt report holds one total per session and no per-agent activity, so its agent-hours
+These small logs hold answers without the prompts before them, so their recorded times would give Claude Code almost
+no hours: `--activity buckets` counts 10-minute blocks instead. A GLM attempt report holds one total per session and no per-agent activity, so its agent-hours
 stay unknown and the status says so.
 
 ## Choosing what a report covers
@@ -120,13 +121,13 @@ python3 audit.py compare --db data/my-workflow.sqlite --repo my-project --group-
   --before-start 2026-10-16T00:00:00Z --before-end 2026-10-18T00:00:00Z \
   --after-start 2026-10-18T00:00:00Z --after-end 2026-10-20T00:00:00Z --format markdown
 
-# Agent-hours from the times in the logs, not from 10-minute blocks.
-python3 audit.py report --db data/my-workflow.sqlite --repo my-project --activity recorded
+# Agent-hours from 10-minute blocks, as before, not from the times in the logs.
+python3 audit.py report --db data/my-workflow.sqlite --repo my-project --activity buckets
 ```
 
-What `--activity recorded` counts and leaves out:
-[Hours from recorded times](accounting.md#hours-from-recorded-times). `html --activity recorded` makes the page
-with the same hours.
+Agent-hours come from the times in the logs. What they count and leave out, and why they are lower than those of
+earlier versions: [Agent-hours](accounting.md#agent-hours). `html --activity buckets` makes the page with the hours
+of blocks.
 
 Filters of different kinds combine with AND. `--agent` takes a full ID or a `:`-separated suffix;
 use the full ID to avoid matching several instances. `--descendants` walks the **known**
@@ -164,7 +165,7 @@ from the Codex logs in the database, and from what `note-quota` recorded in the 
 given. A percentage covers the whole account, also with one tool selected. The closed line gives a run-out date
 only from 5 points above an even pace. A page with `--until` in the past has no limits, since they are those of now.
 
-Hours are counted in 10-minute blocks, or with `--activity recorded` from the times in the logs. Compare the
+Hours come from the times in the logs, or with `--activity buckets` from 10-minute blocks. Compare the
 page only with a `report`, `series` or `runs` that has the same `--activity`. The last section says how the hours
 were counted and, for recorded times, what they leave out. The timeline of a run then draws them in about 2,000
 steps: its curve shows the most agents at once in each step. The printed hours come from the full times.

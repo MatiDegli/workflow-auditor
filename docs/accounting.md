@@ -13,18 +13,34 @@ passes. Intervals of one agent are unioned; distinct agents add up, the parent's
 a parent that only waits for its children adds nothing. Cost per agent-hour measures intensity, not
 efficiency per result: a slower agent can look cheaper per hour.
 
+**The default changed: for the same work the hours are now usually lower, and cost and tokens per
+agent-hour are higher.** Reports used to count 10-minute blocks and now count the times in the logs. The work
+did not change, the method did. With a database that a version of 24 December 2026 or later has updated, the hours
+change at once. An older one needs one `ingest` before it has those times: until then all its hours are still
+estimated from blocks, as before, and what the logs no longer hold stays so.
+
+For two releases, each report by recorded times also shows the hours by the earlier method, in the text, in
+the last section of the page and in the JSON (`agent_hours_by_earlier_method`, in the summary only). It is the
+`agent_hours` of the same command with `--activity buckets`. The text and the page leave it out when no event has
+recorded times, since the two figures are then the same.
+
 There are three methods, and a comparison must use the same one in both periods:
 
-- `--activity buckets`, the default: each timestamp occupies a 600-second UTC bucket. Buckets of
+- `--activity recorded`, the default: the times in the logs of Claude Code and Codex, explained below, and
+  the `own` intervals of `observed`. An event without recorded times counts as a block, and the report
+  says how many hours are estimated so. `--bucket-seconds` then moves only that part.
+- `--activity buckets`, the default before: each timestamp occupies a 600-second UTC bucket. Buckets of
   one agent are unioned and those of different agents add up, clipped at the window's edges. **It
   is an approximation**, not measured run time, CPU time or human work. `--bucket-seconds 300` or
   `900` shows the sensitivity.
 - `--activity observed`: only intervals marked `activity_basis: "own"` in `normalized` input. They
   must measure the agent's own activity; parent durations that include waiting for children are
   not imported, and a session's wall-clock span is not read as activity.
-- `--activity recorded`: the times in the logs of Claude Code and Codex, explained below, and the
-  same `own` intervals. On the same work it usually gives fewer hours than the blocks, so cost and
-  tokens per agent-hour are higher: do not compare a figure of one method with one of the other.
+
+Do not compare a figure of one method with one of another. Periods of recorded times can also differ: when over 5%
+of the hours of one are estimated, `compare`, `series` and the page say "These periods do not use the same kind
+of times; compare them with --activity buckets." In the JSON of `compare` and `series` that is
+`activity_warning`, or `null`. It is not said when every period is wholly estimated.
 
 A GLM `report.json` or a stream's final `modelUsage` gives token totals but no agent-hours. The
 total and the rates that depend on it are then `null`, and the known subtotal stays available.
@@ -34,12 +50,12 @@ integrity failures still give `partial`. Crossing aggregates contribute only the
 activity, clipped to the window. Without usable activity evidence they keep agent-hours, project
 hours and parallelism blank, while known activity subtotals remain visible.
 
-Groups by model, provider, role or repository can share one agent's bucket, so the global summary
+Groups by model, provider, role or repository can share the time of one agent, so the global summary
 is computed separately; `group_activity_totals_are_additive` says whether the rows may be added.
 
 ### Hours from recorded times
 
-With `--activity recorded` each answer counts from the prompt or tool result it replies to until its
+Each answer counts from the prompt or tool result it replies to until its
 last block, or until the results of the tools it called. Each moment of an agent is in one figure
 only, the first of these that holds it:
 
@@ -47,6 +63,7 @@ only, the first of these that holds it:
 | --- | --- |
 | `agent_hours` | Active hours: the two figures below together. `null` when the total is withheld; `known_agent_hours` stays. |
 | `recorded_agent_hours` | The part that comes from recorded times. |
+| `recorded_events` | How many events have recorded times, those that took no time included. |
 | `bucketed_agent_hours` | The part that is **estimated**: `bucketed_events` events have no recorded times, for example because their logs were deleted before this version read them, and count as blocks. |
 | `shell_wait_agent_hours` | Not active: commands that sleep or poll until something else ends (`sleep`, `tail --pid`, `gh run watch`). |
 | `unclear_agent_hours` | Not active: what a tool took beyond its first 10 minutes. |

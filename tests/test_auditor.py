@@ -21,7 +21,7 @@ from workflow_auditor.adapters import ingest, parse, path_key
 from workflow_auditor.cli import main
 from workflow_auditor.labels import UNLABELED, read_labels
 from workflow_auditor.model import Event, Tokens, reconcile, timestamp
-from workflow_auditor.query import Selection, activity, compare_periods, report, value
+from workflow_auditor.query import EARLIER, Selection, activity, compare_periods, report, value
 from workflow_auditor.store import Store
 
 START = timestamp('2026-10-20T10:00:00Z')
@@ -44,7 +44,7 @@ def main_markdown(db):
 
 def main_markdown_grouped(db,group_by):
     out=io.StringIO()
-    with redirect_stdout(out):main(['report','--db',str(db),'--format','markdown','--group-by',group_by])
+    with redirect_stdout(out):main(['report','--db',str(db),'--format','markdown','--activity','buckets','--group-by',group_by])
     return out.getvalue()
 
 
@@ -248,7 +248,7 @@ class AuditorTests(unittest.TestCase):
 
     def test_model_change_on_one_agent_does_not_multiply_global_hours(self):
         self.put([event('a'),event('b',model='other')])
-        result=report(self.store,Selection(group_by=('model',)))
+        result=report(self.store,Selection(group_by=('model',),activity='buckets'))
         self.assertAlmostEqual(result['summary']['activity']['agent_hours'],1/6)
         self.assertAlmostEqual(sum(x['activity']['agent_hours'] for x in result['groups']),1/3)
         self.assertTrue(any('may overlap' in x for x in result['notes']))
@@ -282,7 +282,7 @@ class AuditorTests(unittest.TestCase):
 
     def test_role_change_in_one_bucket_does_not_make_group_hours_additive(self):
         self.put([event('a',role='builder'),event('b',role='reviewer')])
-        result=report(self.store,Selection(group_by=('role',)))
+        result=report(self.store,Selection(group_by=('role',),activity='buckets'))
         self.assertFalse(result['group_activity_totals_are_additive'])
         self.assertAlmostEqual(result['summary']['activity']['agent_hours'],1/6)
 
@@ -327,7 +327,7 @@ class AuditorTests(unittest.TestCase):
         a=parse(self.file('session-a.jsonl',rows),{'kind':'claude','repo':'repo'},{})
         b=parse(self.file('session-b.jsonl',rows),{'kind':'claude','repo':'repo'},{})
         self.assertNotEqual(a.events[0].agent,b.events[0].agent)
-        self.assertAlmostEqual(activity(a.events+b.events,Selection())['agent_hours'],1/3)
+        self.assertAlmostEqual(activity(a.events+b.events,Selection(activity='buckets'))['agent_hours'],1/3)
 
     def test_normalized_bad_agent_identifier_is_quarantined(self):
         data=event().data();data['agent']=123
@@ -363,7 +363,7 @@ class AuditorTests(unittest.TestCase):
                               self.claude_row('m2','2026-10-20T13:00:00Z','s2'),
                               self.claude_row('m3','2026-10-20T13:10:00Z','s2')])
         ingest(self.store,{'sources':[{'name':'c','kind':'claude','roots':[str(self.root)],'pattern':'s*.jsonl','repo':'repo'}],'prices':BOOK})
-        result=report(self.store,Selection(repos=('repo',)))
+        result=report(self.store,Selection(repos=('repo',),activity='buckets'))
         self.assertEqual(result['status'],'ready_with_missing_metrics')  # claude-test is not in BOOK
         self.assertEqual((result['summary']['events'],result['coverage']['conflicts']),(3,[]))
         self.assertEqual(result['coverage']['copied_responses_reattributed'],2)
@@ -488,7 +488,7 @@ class AuditorTests(unittest.TestCase):
         try:
             ingest(store,{'sources':[{'name':'c','kind':'claude','roots':[str(d)],'repo':'repo'}],
                           'prices':{**BOOK,'models':{'claude-test':BOOK['models']['test']}}})
-            return report(store,Selection())
+            return report(store,Selection(activity='buckets'))
         finally:store.close()
 
     def test_an_explicit_empty_speed_or_geo_is_the_standard_value(self):
@@ -532,7 +532,7 @@ class AuditorTests(unittest.TestCase):
                 store=Store(d/'db.sqlite')
                 try:
                     ingest(store,{'sources':[{'name':'c','kind':'claude','roots':[str(d)],'repo':'repo'}]})
-                    result=report(store,Selection(group_by=('run',)))
+                    result=report(store,Selection(group_by=('run',),activity='buckets'))
                 finally:store.close()
                 hours=result['summary']['activity']
                 self.assertEqual({g['group']['run']:g['events'] for g in result['groups']},{'zz-original':4,'aa-resumed':1})
@@ -591,7 +591,7 @@ class AuditorTests(unittest.TestCase):
                     ingest(store,{'sources':[{'name':f'c{i}','kind':'claude','roots':[str(d/f'{s}.jsonl') for s in registration]}
                                              for i,registration in enumerate(stage)],
                                   'repo_aliases':{'/w/repo-a':'repo-a','/w/repo-c':'repo-c'}})
-                by_run,by_repo=(report(store,Selection(group_by=(g,))) for g in ('run','repo'))
+                by_run,by_repo=(report(store,Selection(group_by=(g,),activity='buckets')) for g in ('run','repo'))
             finally:store.close()
             hours=by_run['summary']['activity']
             found[layout]={'status':by_run['status'],'conflicts':by_run['coverage']['conflicts'],
@@ -1589,7 +1589,7 @@ class SeriesTests(unittest.TestCase):
     def test_period_agent_hours_equal_report_when_a_boundary_falls_inside_a_bucket(self):
         """Fault caught: a period computing its activity on the whole bucket instead of the window,
         which differs from report where a 900-second bucket straddles the period edge."""
-        options=('--bucket-seconds','900')
+        options=('--bucket-seconds','900','--activity','buckets')
         result=self.series('--since','2026-10-20T09:57:00Z','--until','2026-10-20T10:40:00Z','--every','10min',*options)
         for period in result['periods']:
             same=self.report(period['start_utc'],period['end_utc'],*options)
@@ -1714,7 +1714,7 @@ class LabelsTests(unittest.TestCase):
         grouped=self.report(*self.labels('--group-by','label'))
         review=next(g for g in grouped['groups'] if g['group']['label']=='review-round')
         only=self.report(*self.labels('--label','review-round'))
-        self.assertEqual({k:v for k,v in review.items() if k!='group'},only['summary'])
+        self.assertEqual({k:v for k,v in review.items() if k!='group'},{k:v for k,v in only['summary'].items() if k!=EARLIER})
         self.assertEqual(only['coverage']['omitted']['filters'],6)  # 8 events, 2 kept
 
     def test_without_labels_the_coverage_has_no_labels_key(self):

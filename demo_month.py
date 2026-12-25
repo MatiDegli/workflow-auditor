@@ -27,12 +27,15 @@ def pick(low, high, *key):
 
 
 def requests(start, minutes, *key):
-    """One agent's requests, one about every five minutes: moment, fresh, cached and written input, output."""
+    """One agent's requests, one about every five minutes: when it is asked and answered, whether the answer calls a tool, which
+    runs until the next is asked, then fresh, cached and written input, output. Without a tool the turn ends."""
     context = pick(14_000, 26_000, *key, "context")
     for n in range(minutes // 5):
         moment = start + timedelta(minutes=5 * n, seconds=pick(5, 200, *key, n))
+        asked = max(start, moment - timedelta(seconds=pick(20, 100, *key, n, "asked")))  # The last answer was over 100 s before.
+        tool = n + 1 < minutes // 5 and pick(0, 3, *key, n, "tool") > 0
         written = context if n == 0 else pick(1_500, 6_000, *key, n, "written")
-        yield moment, pick(200, 1_800, *key, n, "fresh"), context if n else 0, written, pick(400, 2_600, *key, n, "output")
+        yield asked, moment, tool, pick(200, 1_800, *key, n, "fresh"), context if n else 0, written, pick(400, 2_600, *key, n, "output")
         context += written if n else 0
 
 
@@ -43,17 +46,19 @@ def write(path, rows):
 
 def claude(folder, session, repo, model, stretches, agent=None, role=None):
     """One agent of a Claude Code session; its stretches of work are (start, minutes) pairs."""
-    rows = []
+    rows, common = [], {"sessionId": session, "cwd": f"/work/{repo}", **({"agentId": agent} if agent else {})}
     for part, (begin, length) in enumerate(stretches):
-        for n, (moment, fresh, cached, written, output) in enumerate(requests(begin, length, session, agent, part)):
+        given = "An invented prompt."
+        for n, (asked, moment, tool, fresh, cached, written, output) in enumerate(requests(begin, length, session, agent, part)):
             name = f"{session}-{agent or 'main'}-{part}-{n}"
-            rows.append({"type": "assistant", "timestamp": text(moment), "sessionId": session, "cwd": f"/work/{repo}",
-                         "requestId": f"req-{name}", "message": {
-                             "id": f"msg-{name}", "model": model, "role": "assistant", "content": [], "usage": {
-                                 "input_tokens": fresh, "cache_read_input_tokens": cached, "cache_creation_input_tokens": written,
-                                 "cache_creation": {"ephemeral_5m_input_tokens": written, "ephemeral_1h_input_tokens": 0},
-                                 "output_tokens": output, "speed": "standard", "inference_geo": ""}},
-                         **({"agentId": agent} if agent else {})})
+            calls = [{"type": "tool_use", "id": f"tool-{name}", "name": "Bash", "input": {"command": "make test"}}] if tool else []
+            rows.append({"type": "user", "timestamp": text(asked), "message": {"role": "user", "content": given}, **common})
+            rows.append({"type": "assistant", "timestamp": text(moment), "requestId": f"req-{name}", "message": {
+                "id": f"msg-{name}", "model": model, "role": "assistant", "content": calls, "usage": {
+                    "input_tokens": fresh, "cache_read_input_tokens": cached, "cache_creation_input_tokens": written,
+                    "cache_creation": {"ephemeral_5m_input_tokens": written, "ephemeral_1h_input_tokens": 0},
+                    "output_tokens": output, "speed": "standard", "inference_geo": ""}}, **common})
+            given = [{"type": "tool_result", "tool_use_id": f"tool-{name}", "content": "ok"}] if tool else "Another invented prompt."
     write(folder / "claude" / repo / (f"{session}/subagents/agent-{agent}.jsonl" if agent else f"{session}.jsonl"), rows)
     if agent:
         write(folder / "claude" / repo / f"{session}/subagents/agent-{agent}.meta.json", [{"agentType": role}])
@@ -76,10 +81,16 @@ def codex(folder, session, repo, start, minutes, provider="openai", model="gpt-6
     names = [f"{name}_tokens" for name in ("input", "cached_input", "cache_write_input", "output", "reasoning_output")]
     rows = [("session_meta", start, {"id": session, "cwd": f"/work/{repo}", "source": "exec", "model_provider": provider}),
             ("turn_context", start, {"model": model})]
-    total = [0] * len(names)
-    for moment, fresh, cached, written, output in requests(start, minutes, session):
+    total, prompt = [0] * len(names), {"type": "message", "role": "user", "content": []}
+    given = prompt
+    for n, (asked, moment, tool, fresh, cached, written, output) in enumerate(requests(start, minutes, session)):
         last = [fresh + cached + written, cached, 0, output, output // 3]
         total = [a + b for a, b in zip(total, last)]
+        call = {"call_id": f"call-{session}-{n}"}
+        rows.append(("response_item", asked, given))
+        rows.append(("response_item", moment, {"type": "function_call", "name": "shell", "arguments": "{\"command\": \"make test\"}", **call} if tool
+                     else {"type": "message", "role": "assistant", "content": []}))
+        given = {"type": "function_call_output", "output": "ok", **call} if tool else prompt
         rows.append(("event_msg", moment, {"type": "token_count", "info": {
             "total_token_usage": dict(zip(names, total)), "last_token_usage": dict(zip(names, last))}}))
     write(folder / "codex" / f"rollout-{start:%Y-%m-%dT%H-%M-%S}-{session}.jsonl",

@@ -140,7 +140,7 @@ def questions(tree, seed, selections):
                       ("compare", lambda s: Q.compare_periods(s, chosen, later))]
         for name, ask in asked:
             yield name, (since, until), ask
-    yield "html", (None, None), lambda s: tree.visual.figures(s, now=T0 + 90 * HOUR)
+    yield "html", (None, None), lambda s: tree.visual.figures(s, now=T0 + 90 * HOUR, method="buckets")
     yield "html recorded", (None, None), lambda s: tree.visual.figures(s, now=T0 + 90 * HOUR, method="recorded")
 
 

@@ -35,7 +35,7 @@ class Selection:
     models: tuple[str, ...] = ()
     descendants: bool = False
     group_by: tuple[str, ...] = ("repo", "provider", "role")
-    activity: str = "buckets"
+    activity: str = "recorded"  # The one place that says the default.
     bucket_seconds: int = 600
     labels: Labels | None = None  # A per-user labels file; it only groups and filters.
     label: str | None = None  # Keep only events assigned this label name.
@@ -210,6 +210,10 @@ def agent_intervals(events: list[Event], selection: Selection) -> tuple[dict[str
 RECORDED_NOTE = ("Agent-hours run from each prompt or tool result to the end of the answer and of the tools it calls, by the times in the "
                  "logs. Time between turns, and waits for other agents or for the reply to a question, are not counted. A tool counts "
                  "for 10 minutes at most, any wait for approval included.")
+MIXED_TIMES = "These periods do not use the same kind of times; compare them with --activity buckets."
+# For two releases, reports by recorded times also give the hours of the method that was the default before. In the third release
+# with `recorded` as the default, remove this name, earlier_method() and all that uses them.
+EARLIER = "agent_hours_by_earlier_method"
 RECORDED_FIGURES = ("recorded_agent_hours", "bucketed_agent_hours", "bucketed_events", "shell_wait_agent_hours", "unclear_agent_hours")
 
 
@@ -247,11 +251,26 @@ def recorded_activity(events: list[Event], selection: Selection, trustworthy: bo
     count = sum(1 for e in without if e.agent and e.time_kind == "point" and e.at is not None)
     return {"method": "native_intervals_v1", "bucket_seconds": selection.bucket_seconds, "estimated": count > 0,
             "known_agent_hours": agent_hours, "agent_hours": agent_hours if complete else None,
-            **dict(zip(RECORDED_FIGURES, (recorded, bucketed, count, shell, unclear))),
+            **dict(zip(RECORDED_FIGURES, (recorded, bucketed, count, shell, unclear))), "recorded_events": len(events) - len(without),
             "project_active_hours": project if complete else None,
             "known_project_active_hours": project, "agents_with_activity": working,
             "agents_or_aggregates_missing_activity": sorted(missing),
             "parallelism": agent_hours / project if project and complete else None}
+
+
+def earlier_method(events: list[Event], crossers, selection: Selection, trustworthy: bool) -> dict:
+    """The agent-hours that `--activity buckets` gives for these events. Of the crossers it counts the totals only: it gives an answer
+    dated outside no hours."""
+    hours = active_hours(events + [e for e in crossers if e.time_kind == "aggregate"], replace(selection, activity="buckets"), trustworthy)
+    return {"method": "occupied_request_buckets_v1", "bucket_seconds": selection.bucket_seconds,
+            "agent_hours": hours["agent_hours"], "known_agent_hours": hours["known_agent_hours"]}
+
+
+def mixed_times(activities: list[dict]) -> bool:
+    """Whether periods with recorded hours are of different kinds: over 5% of the hours of one are estimated, and not all of every one.
+    By hours, not events: an answer that took no time adds none. One period alone has nothing to differ from."""
+    return (len(activities) > 1 and any(a["bucketed_agent_hours"] > .05 * a["known_agent_hours"] + 1e-9 for a in activities)
+            and any(a["recorded_agent_hours"] for a in activities))
 
 
 def activity(events: list[Event], selection: Selection, trustworthy: bool = True) -> dict:
@@ -487,7 +506,7 @@ def reporter(store: Store, since: float, until: float, group_by: tuple[str, ...]
     """For several reports of dates inside these, with one load: a function that gives each as `report` does, without `folders`,
     and the accounts that worked in it. With `account` the amounts are of that one alone; the status and what is withheld stay
     those of all. Only the account numbers that `quota` shows are those of `report`. The caller holds the snapshot."""
-    chosen = Selection(since, until, group_by=group_by, labels=labels)
+    chosen = Selection(since, until, group_by=group_by, labels=labels, activity="buckets")  # As in quota.used_by().
     loaded = _load(store, chosen)
     quotes, accounts = _quotes(None, loaded.config), Accounts(store, loaded.events, loaded.sources, time.time())
     assignment = labels.assign(loaded.events) if labels is not None else None
@@ -678,6 +697,8 @@ def _view(loaded: _Loaded, selection: Selection, quotes: Quotes, selected: list[
                **(metrics(rows, selection, quotes, trust, crossers=crossing_groups[key], boundary=boundary)
                   if selection.group_by else summary)}
               for key, rows in sorted(grouped.items(), key=lambda pair: str(pair[0]))]
+    if selection.activity == "recorded":  # After the groups, which do not have it.
+        summary = {**summary, EARLIER: earlier_method(selected, crossers, selection, trust)}
     roots = [s for s in loaded.config.get("sources", [])]
     # A price book with no model looked nothing up, so no model is named; unpriced_events still counts.
     unpriced = unpriced_models(selected, quotes) if book.get("models") else []
@@ -807,7 +828,7 @@ def _run_ranking(store: Store, selection: Selection, price_book: dict | None, to
     return {"schema": "workflow_auditor.runs.v1", "status": by_run["status"], "selection": by_run["selection"],
             "price_basis": by_run["price_basis"], "runs": sum(1 for g in by_run["groups"] if g["events"]),
             "runs_without_priced_events": sum(1 for g in by_run["groups"] if g["events"] and not g["list_estimates"]),
-            **({"activity": by_run["summary"]["activity"]} if selection.activity == "recorded" else {}),
+            **({name: by_run["summary"][name] for name in ("activity", EARLIER)} if selection.activity == "recorded" else {}),
             "unpriced_events": by_run["summary"]["unpriced_events"], "omitted": by_run["coverage"]["omitted"],
             "rankings": rankings, "interpretation": RUNS_INTERPRETATION}
 
@@ -1186,9 +1207,15 @@ def _series(store: Store, selection: Selection, every: str, tz: str | None, pric
             "since_utc": coverage["selection"]["since_utc"],
             "until_exclusive_utc": coverage["selection"]["until_exclusive_utc"],
             "selection": coverage["selection"], "price_basis": coverage["price_basis"],
-            "coverage": coverage["coverage"], "periods": periods})
+            "coverage": coverage["coverage"], "periods": periods,
+            **_warning(selection, [p["summary"] for p in periods])})
     result.overlapping, result.crossing = overlapping, crossing
     return result
+
+
+def _warning(selection: Selection, summaries: list[dict]) -> dict:
+    """For a comparison of periods by recorded hours: the warning, or None."""
+    return {"activity_warning": MIXED_TIMES if mixed_times([s["activity"] for s in summaries]) else None} if selection.activity == "recorded" else {}
 
 
 def compare_periods(store: Store, before: Selection, after: Selection, price_book: dict | None = None) -> dict:
@@ -1221,4 +1248,4 @@ def _compare_periods(store: Store, before: Selection, after: Selection, price_bo
             "after_max": after_quotes.get(unit, {}).get("per_agent_hour_max"),
             "change_percent_of_minima": float((Decimal(b) / Decimal(a) - 1) * 100) if a and Decimal(a) and b is not None else None}
     return {"schema": "workflow_auditor.compare.v1", "before": left, "after": right,
-            "changes": changes, "interpretation": "Activity-normalized consumption; outcome efficiency requires accepted-result evidence."}
+            "changes": changes, **_warning(before, [left["summary"], right["summary"]]), "interpretation": "Activity-normalized consumption; outcome efficiency requires accepted-result evidence."}

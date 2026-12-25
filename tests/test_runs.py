@@ -189,7 +189,7 @@ class RunsTests(unittest.TestCase):
 
     def test_markdown_keeps_run_values_inside_the_table_cell(self):
         self.put([event('a', 'x|y\nz', 'exact', priced(2), repo='r|1'), event('b', 'plain', 'ranged', ranged(1), at=1)])
-        text = markdown(self.rank())
+        text = markdown(self.rank(activity='buckets'))
         rows = [line for line in text.split('\n') if line.startswith('| ') and 'Rank' not in line and '---' not in line]
         self.assertEqual(len(rows), 2)
         self.assertIn('x\\|y&#10;z', rows[0] if 'x' in rows[0] else rows[1])

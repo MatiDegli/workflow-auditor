@@ -80,8 +80,8 @@ def markdown(result: dict, options: tuple[str, ...] = ("--db",), explained: bool
         # Model names come from the logs, so they are escaped; the other words are ours.
         return [f"- {sentence} {action}".rstrip() for sentence, action in explain(result, acknowledgment_text)]
 
-    def recorded(activities, rows=()):
-        words = recorded_words(activities, rows, display)
+    def recorded(summaries, rows=()):
+        words = recorded_words(summaries, rows, display)
         return ["", *(f"- {line}" for line in words)] if words else []
 
     pointer = report_pointer(options) if result.get("status") == "partial" else ""
@@ -166,7 +166,7 @@ def markdown(result: dict, options: tuple[str, ...] = ("--db",), explained: bool
             lines.append("")
         if not result["rankings"]:
             lines += ["No priced run in this selection.", ""]
-        return "\n".join(lines + [result["interpretation"], *recorded([result.get("activity", {})])]) + "\n"
+        return "\n".join(lines + [result["interpretation"], *recorded([result])]) + "\n"
     if result.get("schema") == "workflow_auditor.context.v1":
         def count(n, thing):
             return f"{n} {thing}{'' if n == 1 else 's'}"
@@ -250,7 +250,8 @@ def markdown(result: dict, options: tuple[str, ...] = ("--db",), explained: bool
         return "\n".join(lines) + "\n"
     if result.get("schema") == "workflow_auditor.compare.v1":
         before, after = (markdown(result[side], explained=False) for side in ("before", "after"))
-        return "# Period comparison\n\n## Before\n\n" + before + "\n## After\n\n" + after + "\n" + result["interpretation"] + "\n"
+        warning = result["activity_warning"] + "\n\n" if result.get("activity_warning") else ""
+        return "# Period comparison\n\n" + warning + "## Before\n\n" + before + "\n## After\n\n" + after + "\n" + result["interpretation"] + "\n"
     if result.get("schema") == "workflow_auditor.series.v1":
         grouped = bool(result["periods"]) and "groups" in result["periods"][0]
         head = (["Group"] if grouped else []) + ["Local start", "Status", "Events", "Agent-hours",
@@ -279,7 +280,8 @@ def markdown(result: dict, options: tuple[str, ...] = ("--db",), explained: bool
             lines[4:4] = [f"Source issues outside the dates: {outside}.", ""]
         if worst:
             lines[4:4] = [f"Status: {worst[0]}, in {worst[1]}.", "", *status_bullets(), ""]
-        lines += recorded([p["summary"]["activity"] for p in result["periods"]], period_rows(result["periods"]))
+        lines += recorded([p["summary"] for p in result["periods"]], period_rows(result["periods"]))
+        lines += ["", result["activity_warning"]] if result.get("activity_warning") else []
         lines += ["", "`*` marks a period clipped to the range.",
                   "For field-level coverage and provenance, use the JSON series report."]
         if acknowledged:
@@ -302,7 +304,7 @@ def markdown(result: dict, options: tuple[str, ...] = ("--db",), explained: bool
              f"Activity method: {hours['method']}. Parallel agents add to agent-hours.",
              f"Agent-hours: {display(hours['agent_hours'])}; known subtotal: {hours['known_agent_hours']:.6f}.",
              f"Project activity hours: {display(hours['project_active_hours'])}; parallelism: {display(hours['parallelism'])}.",
-             *recorded([hours], result["groups"]), "",
+             *recorded([summary], result["groups"]), "",
              "| Group | Events | Agent-hours | Input tokens | Output tokens | List estimate | List estimate / agent-hour |",
              "| --- | ---: | ---: | ---: | ---: | --- | --- |"]
     if acknowledged:
@@ -340,11 +342,12 @@ def markdown(result: dict, options: tuple[str, ...] = ("--db",), explained: bool
 
 
 def given_options(args: argparse.Namespace) -> tuple[str, ...]:
-    """The options of this run that report takes too, by name only: their values can be paths or identifiers."""
+    """The options of this run that report takes too, by name only: their values can be paths or identifiers. Of the methods, only
+    `buckets` is written out: it was the default, so its name alone could be taken for the new one."""
     given = [name for name in ("since", "until", "repo", "provider", "role", "agent", "model", "descendants", "prices")
              if getattr(args, name, None)]
-    given += [name for name, default in (("activity", "buckets"), ("bucket_seconds", 600))
-              if getattr(args, name, default) != default]
+    given += {"buckets": ["activity buckets"], "observed": ["activity"]}.get(getattr(args, "activity", None), [])
+    given += ["bucket_seconds"] if getattr(args, "bucket_seconds", 600) != 600 else []
     return (*(["--db"] if args.db else []), *("--" + name.replace("_", "-") for name in given))
 
 
@@ -634,11 +637,12 @@ def main(argv: list[str] | None = None) -> int:
             sub.add_argument("--group-by", default="" if command == "series" else "repo,provider,role",
                              help="Comma-separated: repo,provider,role,agent,model,client,run,label"
                              + (",account,change,stage" if command != "compare" else "") + " (label needs --labels)")
-        sub.add_argument("--activity", choices=("buckets", "observed", "recorded"), default="buckets",
-                         help="How agent-hours are counted: 10-minute blocks (default), only the intervals that normalized input gives, "
-                              "or the recorded times of each answer and its tools"
+        sub.add_argument("--activity", choices=("buckets", "observed", "recorded"), default=Selection.activity,
+                         help="How agent-hours are counted: the recorded times of each answer and its tools (default), 10-minute blocks, "
+                              "or only the intervals that normalized input gives"
                               + (". No amount here depends on it: only the status, which tells when agent-hours are missing" if command in ("categories", "context") else ""))
-        sub.add_argument("--bucket-seconds", type=int, default=600)
+        sub.add_argument("--bucket-seconds", type=int, default=600,
+                         help="Length of the blocks (default 600). With recorded times, only the events without them use blocks")
         sub.add_argument("--prices", help="Revalue with another dated price book: a file, in-force, or the name of a shipped book")
         sub.add_argument("--format", choices=("json", "markdown") if command in ("runs", "context", "categories") else ("json", "markdown", "text", "auto"),
                          default="json" if command in ("runs", "context", "categories") else "auto")
@@ -668,8 +672,8 @@ def main(argv: list[str] | None = None) -> int:
     page.add_argument("--prices", help="Revalue with another dated price book: a file, in-force, or the name of a shipped book")
     page.add_argument("--labels", type=Path, help="Per-user task labels file; its names become the titles of the runs")
     page.add_argument("--acknowledgments", type=Path, help="Explicit source-issue acknowledgments file")
-    page.add_argument("--activity", choices=("buckets", "recorded"), default="buckets",
-                      help="How agent-hours are counted: 10-minute blocks (default) or the recorded times of each answer and its tools")
+    page.add_argument("--activity", choices=("buckets", "recorded"), default=Selection.activity,
+                      help="How agent-hours are counted: the recorded times of each answer and its tools (default) or 10-minute blocks")
     page.add_argument("--hide-names", action="store_true", help="Leave the names of repositories, tasks, custom roles and private providers out of the file; model names stay")
     quota.options(commands.add_parser("quota", help="How much of each limit is used, and at what pace"), DB_HELP)
     commands.add_parser("note-quota", help="Record how much of a provider's limit is used, typed or from Claude Code's status line")

@@ -6,7 +6,7 @@ use costs at list price. It works offline, never changes a log and never stores 
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/MatiDegli/workflow-auditor/main/docs/images/report-dark.webp">
-  <img alt="The visual report of invented data: 181 agent-hours in 28 days, 54% of them in one repository; one bar per day, coloured by tool; and tiles with hours on the clock, list prices, input tokens and runs" src="https://raw.githubusercontent.com/MatiDegli/workflow-auditor/main/docs/images/report-light.webp">
+  <img alt="The visual report of invented data: 129 agent-hours in 28 days, 54% of them in one repository; one bar per day, coloured by tool; and tiles with hours on the clock, list prices, input tokens and runs" src="https://raw.githubusercontent.com/MatiDegli/workflow-auditor/main/docs/images/report-light.webp">
 </picture>
 
 The top of the visual report, with four weeks of invented data from `demo_month.py`.
@@ -60,18 +60,24 @@ Status      ready, some metrics missing
             126 events have no list price (zai-coding/glm-5.3).
 
 Provider   Role         Events  Agent-h  Input  Output  List USD   List credits
-anthropic  implementer   1,030     85.8  41.8M    1.5M     34.94              —
-anthropic  reviewer        308     25.7   9.6M  449.1K     21.35              —
-anthropic  lead            248     20.7   6.7M  362.4K     19.17              —
-openai     lead            458     38.2  23.1M  689.1K         —         358.67
-z.ai       lead            126     10.5   6.0M  180.4K  unpriced       unpriced
+anthropic  implementer   1,030     61.6  41.8M    1.5M     34.94              —
+anthropic  reviewer        308     17.6   9.6M  449.1K     21.35              —
+anthropic  lead            248     12.6   6.7M  362.4K     19.17              —
+openai     lead            458     29.1  23.1M  689.1K         —         358.67
+z.ai       lead            126      7.9   6.0M  180.4K  unpriced       unpriced
 ────────────────────────────────────────────────────────────────────────────────
-Total                    2,170    180.8  87.2M    3.2M     75.45+        358.67+
+Total                    2,170    128.8  87.2M    3.2M     75.45+        358.67+
 
 + At least: part of this row's usage is unpriced, unknown or priced in another unit.
 
-Activity    180.8 agent-hours over 109.3 h of activity; 1.7 agents at once on average; method
-            occupied_request_buckets_v1
+Activity    128.8 agent-hours over 86.9 h of activity; 1.5 agents at once on average; method
+            native_intervals_v1
+            Agent-hours run from each prompt or tool result to the end of the answer and of the
+            tools it calls, by the times in the logs. Time between turns, and waits for other agents
+            or for the reply to a question, are not counted. A tool counts for 10 minutes at most,
+            any wait for approval included.
+            By the earlier method (10-minute blocks): 180.8 agent-hours. The work did not change,
+            the method did.
 Prices      list-price equivalents as of 2026-12-23; not billing; registered sources only
 Not counted 1,778 events outside the window
 Issues      126 unpriced events (tokens kept)
@@ -84,8 +90,9 @@ What it does not know, it says: the price lists have no price for GLM, so its co
 ## What makes it different
 
 - **Agent-hours of parallel agents.** Three agents that work for one hour make three agent-hours. The time of
-  one agent is never counted twice, and a parent that only waits for its subagents adds nothing. By default
-  they are [an estimate][hours] from the ten-minute blocks in which each agent was active.
+  one agent is never counted twice, and a parent that only waits for its subagents adds nothing. The
+  hours come from [the times in the logs][hours]. Earlier versions counted ten-minute blocks, which usually give more
+  hours for the same work, so cost and tokens per agent-hour are now higher; reports show both figures for now.
 - **Copied history is not counted twice.** A resumed or forked session repeats earlier use in its own log; the
   tool [finds the copies][copies] and counts them once.
 - **No network calls.** Everything happens on your machine. It uses only Python's standard library.

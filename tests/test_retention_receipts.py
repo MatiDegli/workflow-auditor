@@ -96,7 +96,7 @@ def serializations(root):
     for command in ('report', 'series'):
         for enabled in (False, True):
             for fmt in ('json', 'markdown'):
-                args = [command, '--db', str(db), '--format', fmt]
+                args = [command, '--db', str(db), '--activity', 'buckets', '--format', fmt]
                 if enabled:
                     args += ['--labels', str(labels), '--group-by', 'label,provider']
                 if command == 'series':

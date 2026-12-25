@@ -37,11 +37,11 @@ class MarkCase(GroupedCase):
         path.with_suffix(".meta.json").write_text(json.dumps(
             {"agentType": "scout", "description": description, **({"parentAgentId": parent} if parent else {})}))
 
-    def read(self, make=report, *args, labels=None, by=("change", "stage"), since=None, until=None):
+    def read(self, make=report, *args, labels=None, by=("change", "stage"), since=None, until=None, **chosen):
         labels = parse_labels({"schema": "workflow_auditor.labels.v1", "labels": labels}, "x") if labels is not None else None
         store = Store(self.db, readonly=True)
         try:
-            return make(store, Selection(since, until, group_by=by, labels=labels), *args)
+            return make(store, Selection(since, until, group_by=by, labels=labels, **chosen), *args)
         finally:
             store.close()
 
@@ -151,7 +151,7 @@ class GroupTests(MarkCase):
         self.agent("c", "[fix one]", hours=(0, 1, 2))
         self.agent("d", "no mark")
         self.ingest()
-        result = self.read()
+        result = self.read(activity="buckets")
         hours = {tuple(g["group"].values()): round(g["activity"]["agent_hours"] * 6) for g in result["groups"]}
         self.assertEqual(hours, {("one", "review"): 2, ("one", "fix"): 3, ("orchestrate",) * 2: 2, ("unmarked",) * 2: 1})
         self.assertTrue(result["group_activity_totals_are_additive"])

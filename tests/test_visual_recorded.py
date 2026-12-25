@@ -1,7 +1,7 @@
-"""`html --activity recorded`: every hour of the page comes from the recorded times, and without the option nothing changes."""
+"""`html` with recorded times, the default: every hour of the page comes from them, and `--activity buckets` gives the page of before."""
 from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 from zoneinfo import ZoneInfo
@@ -17,8 +17,8 @@ import unittest
 from test_visual import DAY, END, HOUR, MODELS, FiguresCase, event, history, silent
 from workflow_auditor import visual
 from workflow_auditor.cli import main
-from workflow_auditor.present import recorded_words
-from workflow_auditor.query import RECORDED_FIGURES, Selection, report
+from workflow_auditor.present import hours, recorded_words
+from workflow_auditor.query import MIXED_TIMES, RECORDED_FIGURES, Selection, compare_periods, report
 from workflow_auditor.visual import _thin
 from workflow_auditor.visual_page import document
 
@@ -106,9 +106,16 @@ class RecordedCase(FiguresCase):
     def compare_view(self, view, provider, providers, names, since, until, n, tz):
         super().compare_view(view, provider, providers, names, since, until, n, tz)
         chosen = Selection(since.timestamp(), until.timestamp(), providers=(provider,) if provider else (), activity='recorded')
-        found = report(self.store, chosen)['summary']['activity']
+        summary = report(self.store, chosen)['summary']
+        found, blocks = summary['activity'], report(self.store, replace(chosen, activity='buckets'))['summary']['activity']
         what, how = view['notes'][-1]
-        told = recorded_words([found])
+        told = recorded_words([summary])
+        earlier = f"10-minute blocks): {hours(blocks['known_agent_hours'])} {'known ' if blocks['agent_hours'] is None else ''}agent-hours. The work"
+        self.assertEqual(earlier in how, found['recorded_events'] > 0, how)
+        back = timedelta(days=n)
+        two = compare_periods(self.store, replace(chosen, since=(since - back).timestamp(), until=(until - back).timestamp()), chosen)
+        warned = [action for _, action in view['notes'] if action == MIXED_TIMES]
+        self.assertEqual(warned, [two['activity_warning']] if two['activity_warning'] and not view['change']['why'] else [])
         said = {name: re.search(pattern, how) for name, pattern in (
             ('blocks', r'(All|[\d.,<]+) of these (known )?hours are estimates, from the 10-minute blocks of ([\d,]+ events?) without times'),
             ('shell', r'([\d.,<]+) (known )?h waiting in the shell'), ('unclear', r'([\d.,<]+) (known )?h unclear'))}
@@ -120,7 +127,7 @@ class RecordedCase(FiguresCase):
             if expected:
                 self.assertEqual(said[name].groups(), expected.groups(), how)
         self.assertEqual(what, 'Hours come from the times in the logs.')
-        self.assertLess(len(how.split()), 65)
+        self.assertLess(len(how.split()), 85)
 
     def week(self, **kw):
         return self.compare(until=END, **kw)['periods'][0]['views'][0]
@@ -263,23 +270,24 @@ class WordTests(RecordedCase):
         data = self.figures()
         self.assertEqual(data['periods'][0]['views'][0]['notes'][-1], ['Hours come from the times in the logs.',
                          'They count answers and the tools they call, each tool for 10 minutes at most, and no time between turns. 0.2 of these known hours '
-                         'are estimates, from the 10-minute blocks of 2 events without times. Not counted: 2.0 known h waiting in the shell.'])
+                         'are estimates, from the 10-minute blocks of 2 events without times. Not counted: 2.0 known h waiting in the shell. '
+                         'By the earlier method (10-minute blocks): 0.3 known agent-hours. The work did not change, the method did.'])
         page = document(data)
         script = page.split('<script>')[-1].split('</script>')[0]
         self.assertIn("'sha256-" + base64.b64encode(hashlib.sha256(script.encode()).digest()).decode() + "'", page)
 
-    def test_without_the_option(self):
-        """Fault: the default changes, the file says which method it did not use, or recorded times move a figure of the blocks."""
+    def test_the_default_and_the_blocks(self):
+        """Fault: the default is not `recorded`, the file with blocks says a method, or recorded times move a figure of the blocks."""
         events = recorded_history(3)
         plain = [replace(e, activity_start=None, activity_end=None, activity_basis=None, shell_until=None, unclear_until=None) for e in events]
         folder, pages = Path(self.tmp.name), []
-        for name, rows, options in (('a', events, ()), ('b', events, ('--activity', 'buckets')), ('c', plain, ()), ('d', events, ('--activity', 'recorded'))):
+        for name, rows, options in (('a', events, ('--activity', 'buckets')), ('b', plain, ('--activity', 'buckets')), ('c', events, ()), ('d', events, ('--activity', 'recorded'))):
             self.put(rows)
             with redirect_stdout(io.StringIO()):
                 self.assertEqual(main(['html', '--db', str(folder / 'audit.sqlite'), '--output', str(folder / name), *options]), 0)
             pages.append((folder / name).read_bytes())
         self.assertEqual(pages[0], pages[1])
-        self.assertEqual(pages[0], pages[2])
+        self.assertEqual(pages[2], pages[3])
         self.assertNotIn(b'"activity":', pages[0])
         self.assertIn(b'"activity":"recorded"', pages[3])
         with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):

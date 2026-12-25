@@ -424,6 +424,8 @@ class Commands(unittest.TestCase):
                                       activity="observed", bucket_seconds=300)
         self.assertEqual(cli.given_options(args), ("--db", "--since", "--repo", "--descendants", "--prices",
                                                    "--activity", "--bucket-seconds"))
+        for method, named in (("buckets", ("--activity buckets",)), ("recorded", ())):
+            self.assertEqual(cli.given_options(cli.argparse.Namespace(db=None, activity=method, bucket_seconds=600)), named)
         args.db = None  # Left to the default: the sentence must not tell the person to give it.
         self.assertNotIn("--db", cli.given_options(args))
 

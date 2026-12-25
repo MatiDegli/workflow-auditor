@@ -240,8 +240,8 @@ class WordTests(WindowedCase):
                                   f"Not in the agent-hours: {hour(1)} h waiting in the shell", f"; {hour(.5)} h unclear"):
                         self.assertEqual(text.count(words), 2 if command[0] == "compare" else 1, words)
                     self.assertNotRegex(text.lower(), r"\bexact(ly)? (hours|agent)|measured")
-                    plain = self.output(*command, "--format", form)
-                    self.assertNotRegex(plain, "recorded times|in the shell|unclear")
+                    plain = self.output(*command, "--activity", "buckets", "--format", form)
+                    self.assertNotRegex(plain, "recorded times|in the shell|unclear|earlier method|same kind")
         json_report = json.loads(self.output("report", "--activity", "recorded"))
         self.assertIn("A tool counts for 10 minutes at most", json_report["notes"][-1])
 
@@ -288,13 +288,16 @@ class WordTests(WindowedCase):
 
     def test_other_methods_and_every_command(self):
         """Fault: the default changes, another method gets the new figures, or a command refuses the option."""
-        self.assertEqual(Selection().activity, "buckets")
+        self.assertEqual(Selection().activity, "recorded")
         for method in ("buckets", "observed", "recorded"):
             text = self.output("report", "--activity", method)
             self.assertEqual([name in text for name in (*RECORDED_FIGURES, "native_intervals_v1")], [method == "recorded"] * 6)
-        self.assertEqual(self.output("report"), self.output("report", "--activity", "buckets"))
-        for command in ("context", "categories", "runs"):
-            self.output(command, "--activity", "recorded")
+        week = ("--since", "1970-01-01T00:00:00Z", "--until", "1970-01-01T03:00:00Z")
+        two = ("--before-start", week[1], "--before-end", week[3], "--after-start", week[1], "--after-end", week[3])
+        for command in (("report",), ("context",), ("categories",), ("runs",), ("series", "--every", "1h", *week), ("compare", *two)):
+            default, chosen, blocks = (self.output(*command, "--format", "json", *more) for more in ((), ("--activity", "recorded"), ("--activity", "buckets")))
+            self.assertEqual(default, chosen, command)
+            self.assertEqual(default == blocks, command[0] in ("context", "categories"), command)  # These two show no hours.
         book = self.root / "book.json"
         book.write_text('{"models": {"m": {"unit": "u", "tiers": [{"input": 1, "read": 1, "output": 1}]}}}')
         for method, names in (("buckets", 0), ("recorded", 5)):

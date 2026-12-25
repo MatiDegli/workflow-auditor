@@ -224,7 +224,7 @@ class PartOfTheHistoryTests(FolderCase):
         self.assertLess(event.activity_start, event.at - 20)
         dates = {"since": event.activity_start, "until": event.at - 10}
         self.assertEqual(self.folders(activity="recorded", **dates), {"gone": {"files": 1, "repos": {"main": 1}}})
-        self.assertIsNone(self.folders(**dates))
+        self.assertIsNone(self.folders(activity="buckets", **dates))
 
     def test_files_that_are_not_counted_or_are_gone(self):
         """Fault: the advice is an alias for a deleted log, which would make the report `partial`; or a file that two sources hold is two."""

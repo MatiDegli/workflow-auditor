@@ -302,7 +302,7 @@ class LifecycleTests(unittest.TestCase):
             with mock.patch.dict(ADAPTER_VERSIONS, {kind: 2}):
                 output = io.StringIO()
                 with redirect_stdout(output):
-                    self.assertEqual(main(['report', '--db', str(self.root/'test.sqlite')]), 0)
+                    self.assertEqual(main(['report', '--db', str(self.root/'test.sqlite'), '--activity', 'buckets']), 0)
                 text = output.getvalue().replace(str(self.root), '{root}')
                 frozen_output.check(self, 'retention_lifecycle', f'imported-receipt-{kind}', text)
 

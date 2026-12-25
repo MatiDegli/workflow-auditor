@@ -363,7 +363,7 @@ class ContextTests(unittest.TestCase):
         for fmt in RUNS_BASELINES:
             out = io.StringIO()
             with redirect_stdout(out):
-                self.assertEqual(main(['runs', '--db', str(self.db), '--format', fmt]), 0)
+                self.assertEqual(main(['runs', '--db', str(self.db), '--activity', 'buckets', '--format', fmt]), 0)
             with self.subTest(fmt=fmt):
                 frozen_output.check(self, 'context', f'runs-{fmt}', out.getvalue())
 

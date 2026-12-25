@@ -13,7 +13,7 @@ import demo_month
 from workflow_auditor import cli
 
 # Of every log and the labels. A change here is a change of the README's example and of both pictures.
-DIGEST = 'bc4d0228a9a0152e2444022f50929ea3cf96e4a8e4a36de541980d15a898fa42'
+DIGEST = '2f9e8dcfacf2937e699d949bb8eb24f57ce032c7632818b22f8221720e21f5a1'
 
 
 def quiet(call, *args):

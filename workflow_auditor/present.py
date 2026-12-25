@@ -7,7 +7,7 @@ import textwrap
 import unicodedata
 
 from .model import issue_touches
-from .query import RECORDED_NOTE
+from .query import EARLIER, RECORDED_NOTE
 from .status_words import SHOWN, explain, series_status
 
 CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u200e\u200f\u061c\u2028\u2029\u202a-\u202e\u2066-\u2069]")
@@ -222,16 +222,30 @@ def period_rows(periods):
     return [row for p in periods for row in p.get("groups") or ([] if p["omitted"]["aggregate_crosses_boundary"] else [p["summary"]])]
 
 
-def recorded_words(activities, rows=(), show=hours):
-    """What recorded hours hold and what they leave out, for one report or the periods of a series, and why one of the
+def earlier_words(summaries, show=hours):
+    """The hours by the earlier method; nothing where every event is estimated, since both are then the same."""
+    if not any(s["activity"]["recorded_events"] for s in summaries):
+        return ""
+    found = [s[EARLIER] for s in summaries]
+    known = "known " if any(e["agent_hours"] is None for e in found) else ""
+    return (f"By the earlier method ({block_size(found[0])} blocks): {show(sum(e['known_agent_hours'] for e in found))} {known}agent-hours. "
+            "The work did not change, the method did.")
+
+
+def block_size(found):
+    size = found["bucket_seconds"]
+    return f"{size // 60}-minute" if size % 60 == 0 else f"{size}-second"
+
+
+def recorded_words(summaries, rows=(), show=hours):
+    """What recorded hours hold and what they leave out, for the summary of one report or those of a series, and why one of the
     rows shown has 0 events; none for the other methods."""
-    found = [a for a in activities if "shell_wait_agent_hours" in a]
+    summaries = [s for s in summaries if "shell_wait_agent_hours" in s.get("activity", {})]
+    found = [s["activity"] for s in summaries]
     if not found:
         return []
     active, blocks, events, shell, unclear = (sum(a[k] for a in found) for k in (
         "known_agent_hours", "bucketed_agent_hours", "bucketed_events", "shell_wait_agent_hours", "unclear_agent_hours"))
-    size = found[0]["bucket_seconds"]
-    size = f"{size // 60}-minute" if size % 60 == 0 else f"{size}-second"
     known = "known " if any(a["agent_hours"] is None for a in found) else ""  # Where the total is withheld, each figure is a part of it.
     lines = [RECORDED_NOTE]
     if any(not row["events"] and any(row["activity"][k] for k in ("known_agent_hours", "shell_wait_agent_hours", "unclear_agent_hours")) for row in rows):
@@ -239,11 +253,13 @@ def recorded_words(activities, rows=(), show=hours):
                      "count here; their tokens and cost do not, so cost per agent-hour comes out lower.")
     if events:
         lines.append(("All" if blocks == active else show(blocks)) + f" of these {known}agent-hours are estimated: {counted(events, 'events')} without "
-                     f"recorded times, each counted as the {size} block of the clock that holds it, which usually gives more hours than recorded times.")
+                     f"recorded times, each counted as the {block_size(found[0])} block of the clock that holds it, which usually gives more hours than recorded times.")
     apart = [f"{show(shell)} {known}h waiting in the shell, in commands that sleep or poll until something else ends"] if shell else []
     apart += [f"{show(unclear)} {known}h unclear, the rest of tools that ran for over 10 minutes: a slow tool, or a person who had not "
               "answered; the logs cannot tell"] if unclear else []
-    return lines + (["Not in the agent-hours: " + "; ".join(apart) + "."] if apart else [])
+    lines += ["Not in the agent-hours: " + "; ".join(apart) + "."] if apart else []
+    earlier = earlier_words(summaries, show)
+    return lines + ([earlier] if earlier else [])
 
 
 # coverage.folders, in the order shown. `gone` is only in the JSON: a folder deleted after its work is the normal case and asks nothing.
@@ -270,7 +286,7 @@ def report_footer(result, block):
     act = s["activity"]
     activity = f"{hours(act['agent_hours'])} agent-hours over {hours(act['project_active_hours'])} h of activity; {hours(act['parallelism'])} agents at once on average" if act["agent_hours"] is not None else f"{hours(act['known_agent_hours'])} known agent-hours; the total is withheld"
     block("Activity", activity + "; method " + act["method"])
-    for line in recorded_words([act], result["groups"]):
+    for line in recorded_words([s], result["groups"]):
         block("", line)
     block("Prices", f"list-price equivalents as of {result['price_basis']['as_of'] or UNKNOWN}; not billing; registered sources only")
     omitted = cov["omitted"]
@@ -461,8 +477,9 @@ def text_series(result, width=100, color=False, unicode=True, book=None):
             prose(out, note, width, color, unicode)
     if any(on for on, note in notes):
         out.append("")
-    for n, line in enumerate(recorded_words([p["summary"]["activity"] for p in periods], period_rows(periods))):
+    for n, line in enumerate(recorded_words([p["summary"] for p in periods], period_rows(periods))):
         block("" if n else "Activity", line)
+    block("", result.get("activity_warning"), "33")
     block("Prices", f"list-price equivalents as of {result['price_basis']['as_of'] or UNKNOWN}; not billing; registered sources only")
     issues_block(cov, block)
     acknowledged = acknowledged_count(cov)
@@ -521,6 +538,8 @@ def text_compare(result, width=100, color=False, unicode=True, book=None):
         change = "0.0" if change == "-0.0" else change
         rows.append([label, *values, change])
     out += [""] + table(["Metric", "Before", "After", "Change (%)"], rows, [False, True, True, True], width, color=color, kinds=["metric", "number", "number", "number"], unicode=unicode) + [""]
+    if result.get("activity_warning"):
+        prose(out, result["activity_warning"], width, color, unicode, "33")
     prose(out, result["interpretation"], width, color, unicode, "")
     if any(c.endswith("+") for row in rows for c in row[1:3]):
         prose(out, plus_legend(units), width, color, unicode)
