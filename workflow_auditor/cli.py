@@ -19,7 +19,7 @@ from .adapters import UNATTRIBUTED, ingest, local_path, path_key, validate_confi
 from . import __url__, __version__, folder, progress, quota, quota_notes
 from .acknowledgments import parse_acknowledgments
 from .labels import read_labels
-from .model import timestamp
+from .model import UNMARKED, timestamp
 from .overview import may_hold_logs, missing_line, not_read, not_registered, one_at_a_time, say, started_as, week
 from .present import (acknowledged_count, clean, folder_words, period_rows, recorded_words, revalued_words, text_compare,
                       text_report, text_series, unknown_usage, zstd_note)
@@ -485,6 +485,14 @@ def counted_as(store: Store, repos: tuple[str, ...]) -> str | None:
             "main repository.") if len(names) == 1 else None
 
 
+def how_to_mark(result: dict) -> str | None:
+    """For a report or series by change or stage where nothing has a mark."""
+    rows = [row["group"] for part in result.get("periods", [result]) for row in part.get("groups", ())]
+    found = {row[key] for row in rows for key in ("change", "stage") if key in row}
+    return ("Nothing here has a mark. Put one in the description of each agent, as [write feature/login] (plan, write, review or "
+            "fix, and the branch), then run ingest. For other work, use a label with such a name (`--labels`).") if found == {UNMARKED} else None
+
+
 def ingest_config(path: Path) -> dict:
     """The configuration of an ingest, checked, with its price book read."""
     config = load(path)
@@ -624,7 +632,8 @@ def main(argv: list[str] | None = None) -> int:
         sub.add_argument("--descendants", action="store_true", help="Include known descendants of --agent")
         if command not in ("runs", "context", "categories"):
             sub.add_argument("--group-by", default="" if command == "series" else "repo,provider,role",
-                             help="Comma-separated: repo,provider,role,agent,model,client,run,label (label needs --labels)")
+                             help="Comma-separated: repo,provider,role,agent,model,client,run,label"
+                             + (",change,stage" if command != "compare" else "") + " (label needs --labels)")
         sub.add_argument("--activity", choices=("buckets", "observed", "recorded"), default="buckets",
                          help="How agent-hours are counted: 10-minute blocks (default), only the intervals that normalized input gives, "
                               "or the recorded times of each answer and its tools"
@@ -775,6 +784,7 @@ def main(argv: list[str] | None = None) -> int:
         else:
             sys.stdout.write(text)
         note = counted_as(store, sel.repos) if args.command == "report" and sel.repos and not result["summary"]["events"] else None
+        note = note or (how_to_mark(result) if args.command in ("report", "series") else None)
         if note:
             say(note)
         name_database(default_db)  # Last: after an error, the error is the only thing on stderr.

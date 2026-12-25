@@ -6,6 +6,7 @@ from decimal import Decimal, InvalidOperation
 import hashlib
 import json
 import math
+import re
 from typing import Callable, Literal
 
 TOKEN_FIELDS = ("input_total", "cache_read", "cache_write", "output_total", "reasoning")
@@ -42,6 +43,17 @@ def timestamp(value: object) -> float | None:
     if parsed.tzinfo is None:
         raise ValueError("Timestamp must include timezone")
     return parsed.timestamp()
+
+
+# A mark ties an agent to a stage and a branch: `[review feature/login]`.
+MARK = re.compile(r"\[(plan|write|review|fix) ([A-Za-z0-9._/-]{1,100})\]")
+ORCHESTRATE, UNMARKED = "orchestrate", "unmarked"  # Groups of what has no mark, so no branch in a mark can take these names.
+
+
+def read_mark(text: object, whole: bool = False) -> tuple[str, str] | None:
+    """The stage and the branch of the first mark in `text`, or of a `text` that is `whole` a mark; nothing else of it."""
+    found = (MARK.fullmatch if whole else MARK.search)(text) if isinstance(text, str) else None
+    return found.groups() if found and found[2].lower() not in (ORCHESTRATE, UNMARKED) else None
 
 
 def identifier(*values: object) -> str:

@@ -1,11 +1,12 @@
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 import hashlib
 import json
 
-from .model import Event, timestamp
+from .model import ORCHESTRATE, UNMARKED, Event, read_mark, timestamp
 
 SCHEMA = "workflow_auditor.labels.v1"
 UNLABELED = "unlabeled"
@@ -92,6 +93,47 @@ class Labels:
             if len(hits) > 1:
                 overlapping.add(event.key)
         return Assignment(names, frozenset(overlapping), tuple(l.name for l in self.labels))
+
+
+class Marks:
+    """The change (a branch) and the stage of each event: those of the first label that covers it and whose name is a
+    mark; else of the mark of its agent, or of the nearest agent above that has one. The agent at the top, above another
+    with a mark, is the session that orchestrates. A label marks its events alone, not the agents below."""
+
+    def __init__(self, events: list[Event], rest, sources: list[dict], labels: Labels | None):
+        # Copied rows can give an agent several parents: the one that most of its events have, in any order of the sources.
+        seen = Counter((e.agent, e.parent or "") for e in (*events, *rest) if e.agent)
+        self.parents = dict(sorted(seen, key=lambda pair: (seen[pair], pair)))
+        self.marks: dict[str, list[str]] = {}  # By agent, as Claude's sidecars gave them.
+        # A log still there goes over its old copy; of two that are there, the last by path.
+        for source in sorted(sources, key=lambda s: (s["status"] == "imported", s["path"], s["registration"])):
+            if source.get("primary", True):
+                self.marks.update(source.get("marks", {}))
+        marked = [label for label in labels.labels if read_mark(label.name, whole=True)] if labels is not None else []
+        self.labeled = {key: read_mark(name, whole=True) for key, name in
+                        (Labels("", tuple(marked)).assign(events).names if marked else {}).items() if name != UNLABELED}
+        agents = self.marks.keys() | {e.agent for e in events if e.key in self.labeled}
+        self.tops = {line[-1] for line in map(self._line, agents) if len(line) > 1 and not self.parents.get(line[-1])}
+        self.known: dict[str | None, tuple[str, str]] = {}
+
+    def _line(self, agent: str | None) -> list[str]:
+        """The agent and those above it, the nearest first; a loop ends before it repeats one."""
+        line: dict[str, None] = {}
+        while agent and agent not in line:
+            line[agent] = None
+            if agent not in self.parents and agent.startswith("claude:"):  # Without stored events: only its session is known.
+                agent = agent.rpartition(":")[0] + ":main"
+            else:
+                agent = self.parents.get(agent)
+        return list(line)
+
+    def of(self, event: Event) -> dict[str, str]:
+        found = self.labeled.get(event.key) or self.known.get(event.agent)
+        if found is None:
+            found = next((self.marks[a] for a in self._line(event.agent) if a in self.marks),
+                         (ORCHESTRATE, ORCHESTRATE) if event.agent in self.tops else (UNMARKED, UNMARKED))
+            self.known[event.agent] = found
+        return dict(zip(("stage", "change"), found))
 
 
 def _no_duplicates(pairs: list[tuple[str, object]]) -> dict:

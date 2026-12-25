@@ -14,7 +14,7 @@ import stat
 import sys
 import time
 
-from .model import Event, Tokens, identifier, money, number, optional_number, timestamp
+from .model import Event, Tokens, identifier, money, number, optional_number, read_mark, timestamp
 from .quota_readings import QuotaReadings
 from .store import Store
 from .retention import capture, captured_file, parent_directory_present, input_shape, printable, result_shape, root_states, membership, membership_settings, suppress_empty, excluded, logical_path
@@ -397,6 +397,7 @@ class Parsed:
     receipt: dict
     codex_copy: dict = field(default_factory=dict)  # A fork's parent, the lines its issues name, and the run of a file without rows.
     quota: list[tuple] = field(default_factory=list)  # Codex's readings of the account's limits.
+    mark: tuple[str, str] | None = None  # The stage and branch in the agent's description, of which nothing else is kept.
 
 
 def recorded_time(raw: object) -> float | None:
@@ -595,12 +596,13 @@ def parse(path: Path, source: dict, config: dict, folder: Callable[[str | None],
     attribution = Attribution(source, config, folder)
     def finish(events, issues, digest, lines):
         receipt = capture(source, digest, list(attribution.pairs.values()), attribution.replayable)
-        return Parsed(events, issues, digest, lines, receipt, codex_copy, quota.rows())
+        return Parsed(events, issues, digest, lines, receipt, codex_copy, quota.rows(), mark)
     issues: list[dict] = []
     events: list[Event] = []
     digest = hashlib.sha256()
     last_line = 0
     meta: dict = {}
+    mark = None
     previous: dict | None = None
     model = "unknown"
     last_result: dict | None = None
@@ -627,6 +629,7 @@ def parse(path: Path, source: dict, config: dict, folder: Callable[[str | None],
         if sidecar.is_file():
             data = json_object(sidecar.read_text())
             settings = {k: data.get(k) for k in ("agentType", "parentAgentId")}
+            mark = read_mark(data.get("description"))
     if kind == "glm_report":
         raw = path.read_bytes()
         digest.update(raw)
@@ -1070,6 +1073,9 @@ def ingest(store: Store, config: dict, progress=None, full: bool = False) -> dic
                                           "matching_roots": provenance.get(str(path), []),
                                           **({"real_path": str(path)} if printable(str(path)) != str(path) else {}),
                                           **({"codex_copy": parsed.codex_copy} if parsed.codex_copy else {}),
+                                          # Of the file's own agent: a row copied from another is not marked by this file's description.
+                                          **({"marks": {e.agent: parsed.mark for e in parsed.events
+                                                        if e.agent.endswith(":" + claude_file_agent(path)[1])}} if parsed.mark else {}),
                                           "membership_settings": membership_settings(source),
                                           "role_metadata": "sidecar agentType or explicit configuration", "bytes": before.st_size,
                                           "folders": folders.marks(own, parsed.receipt, source, config),

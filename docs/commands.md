@@ -207,6 +207,41 @@ matched nothing still shows, and the counts include rows that overlap withholdin
 groups), and the counts of `unlabeled` and multi-matched events; the Markdown report repeats the
 last two in one line.
 
+## Work by change and stage
+
+To see what each change took, from plan to fixes, put a mark in the description of every agent that
+you start in Claude Code: `[STAGE BRANCH]`, as in `[review feature/login] Check the form`. STAGE is `plan`,
+`write`, `review` or `fix`, in lower case. BRANCH has at most 100 letters without accents, digits, `.`, `_`, `/`
+and `-`; `orchestrate` and `unmarked` are not taken as branches. The first mark in a description counts.
+
+```bash
+python3 audit.py report --db data/my-workflow.sqlite --group-by change,stage
+python3 audit.py series --db data/my-workflow.sqlite --group-by stage --every week \
+  --since 2026-10-19T00:00:00Z --until 2026-11-02T00:00:00Z
+```
+
+Work takes its change and stage from the first of these that it has:
+
+1. a [task label](#task-labels) whose name is a mark, as `"name": "[write feature/login]"`. It corrects a mark, and serves
+   Codex, GLM and old work. It counts only for the work that it matches, not for the agents below, and even when
+   another label matches first;
+2. the mark of its agent;
+3. the mark of the nearest agent above it.
+
+A main session without a mark that has an agent with one below it, at any depth, is `orchestrate`: all its work, never
+divided among changes. The rest is `unmarked`. When everything is `unmarked`, a line on stderr says how to write a mark.
+An agent without stored work, as one in `exclude_agents`, gives no mark to those below it, and of those above it
+only the main session is known.
+
+`ingest` reads the description in the agent's `.meta.json` file and stores only the stage and the branch. A
+mark that is added or changed there counts from the next `ingest`, and one already stored stays when both files are
+deleted. A database written by an earlier version shows `unmarked` until its next `ingest`, which reads every file
+once, as after any new version that reads the logs in another way; no `--full` is needed. Logs deleted before that
+have no mark: use a label.
+
+Only `report` and `series` take these two groups: `compare` refuses them, and the other commands have no
+`--group-by`.
+
 ## Series over calendar periods
 
 ```bash

@@ -118,10 +118,12 @@ issue in a small file and pass it with `--acknowledgments`: [how to write that f
 - **It reads** the logs in `~/.claude/projects` and `~/.codex/sessions`, and other folders only if you
   [register them][sources]: GLM attempt reports, for example. It never changes a log.
 - **It keeps**, in a database in `~/.workflow-auditor`: token counts, times, models, providers, roles, service
-  speed and region, costs that a client recorded, repository names, session and agent identifiers, and paths of
-  working folders; the path, size, dates and hash of each log, and which lines it could not read; your
-  configuration; from Codex's logs, the readings of your account's limits and credit balance; and the limits you
-  record with `note-quota`. To remove it all, delete that folder; history whose logs are gone goes with it.
+  speed and region, costs that a client recorded, repository names, session and agent identifiers, the stage and
+  the branch of a mark such as `[write feature/login]` in an agent's description, and nothing else of that
+  description, and paths of working folders; the path, size, dates and hash of each log, and which lines it could
+  not read; your configuration; from Codex's logs, the readings of your account's limits and credit balance; and
+  the limits you record with `note-quota`. To remove it all, delete that folder; history whose logs are gone goes
+  with it.
 - **It never stores** prompts, responses or tool arguments. The logs hold them, so they pass through memory
   while a file is read. It opens no file with credentials.
 
