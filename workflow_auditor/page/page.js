@@ -103,9 +103,9 @@ const compared = ({ why, percent: change }, v, days) => {
 
 const ROLES = { lead: "Lead", implementer: "Implementation", reviewer: "Review", scout: "Research", unknown: "Not recorded" };
 const STANDARD = { repos: { unattributed: "Not tied to a repository" }, roles: ROLES, models: { unknown: "Not recorded" } };
-const HIDDEN = { repos: "Repository", labels: "Task", roles: "Role" };
+const HIDDEN = { repos: "Repository", labels: "Task", roles: "Role", limits: "Limit" };
 const name = (kind, index) => {
-  const entry = DATA[kind][index];
+  const entry = (kind === "limits" ? DATA.limits.names : DATA[kind])[index];
   if (entry.standard) return STANDARD[kind][entry.standard];
   return HIDDEN[kind] && $("hide").checked ? `${HIDDEN[kind]} ${index + 1}` : entry.name;
 };
@@ -633,6 +633,7 @@ const render = () => {
   $("two").classList.toggle("apart", Math.abs(rows("roles") - rows("models")) > 2);  // Side by side, one would be half empty.
   drawNotes();
   drawSummary();
+  limits?.draw();
 };
 
 /* ---- controls ---- */
@@ -709,6 +710,115 @@ $("made").textContent = `Made on ${date(DATA.made, FULL)} on this computer, with
   (DATA.hidden ? "The names of repositories, tasks, roles and private providers were left out of the file. The names of models are in it."
     : "The switch hides the names of repositories, tasks and roles, and only on the screen: they stay in the file. To leave them out, make the report with --hide-names; the names of models stay.");
 
+/* ---- the weekly limits ---- */
+
+/* Under the headline: closed, one line; open, a bar for each limit. Python gives the words and the kind of each limit,
+   so that its icon and its warning rest on one decision. */
+const limits = DATA.limits && (() => {
+  const SIGNS = { below: "M9 5v8M5.8 9.9L9 13l3.2-3.1", above: "M9 13V5M5.8 8.1L9 5l3.2 3.1", even: "M5.8 7.4h6.4M5.8 10.8h6.4", up: "M9 4.8v5M9 13v.1",
+    old: "M9 5.2V9l2.6 1.7", reset: "M6.9 7.1a2.1 2.1 0 1 1 2.9 2c-.6.3-.8.6-.8 1.1M9 13v.1" };
+  const add = (node, ...children) => { node.append(...children); return node; };
+  const drawn = (attributes, ...shapes) => add(svg("svg", { "aria-hidden": true, ...attributes }), ...shapes.map(([tag, a]) => svg(tag, a)));
+  const sign = kind => drawn({ class: `sign ${kind}`, viewBox: "0 0 18 18" }, ["circle", { cx: 9, cy: 9, r: 9 }], ["path", { d: SIGNS[kind] }]);
+  const called = limit => limit.name + (limit.label == null ? "" : ` (${name("limits", limit.label)})`);
+  const own = (tag, { colour, kind }) => { const node = el(tag, `lim ${kind}`); node.style.setProperty("--c", `var(--${colour})`); return node; };
+
+  const ring = ({ used, gone, kind }) => {
+    const r = 13.5, polar = (share, at) => [20 + at * Math.sin(share * 2 * Math.PI), 20 - at * Math.cos(share * 2 * Math.PI)].map(x => x.toFixed(2)).join(" ");
+    const arc = (from, to, part) => ["path", { class: part, d: `M${polar(from, r)}A${r} ${r} 0 ${to - from > .5 ? 1 : 0} 1 ${polar(to, r)}` }];
+    const cap = 2.5 / (2 * Math.PI * r), inset = kind === "old" ? 0 : cap, u = Math.min(used ?? 0, 100) / 100, g = gone / 100;  // The round ends are inside.
+    const parts = [["circle", { class: "back", cx: 20, cy: 20, r }]];
+    if (used != null && u < g) parts.push(arc(Math.max(u - cap, g - .999), g, "room"));
+    if (u >= 1) parts.push(["circle", { class: "used", cx: 20, cy: 20, r }]);
+    else if (u) parts.push(arc(inset, Math.max(inset + .001, u - inset), "used"));
+    if (gone != null) parts.push(["path", { class: "now", d: `M${polar(g, r - 5)}L${polar(g, r + 5)}` }]);
+    return drawn({ class: "ring", viewBox: "0 0 40 40" }, ...parts);
+  };
+  const item = limit => add(own("span", limit), ring(limit), el("span", "name", called(limit)),
+    el("b", "", limit.used == null ? "–" : `${limit.used}%`), sign(limit.kind), el("span", `word${limit.due ? " brief" : ""}`, limit.word),
+    ...(limit.due ? [el("span", "word due", limit.kind === "old" ? `${limit.word}, ${limit.due}` : limit.due)] : []));
+
+  const bar = limit => {
+    const node = el("div", "level"), part = (className, side, value) => { const i = el("i", className); i.style[side] = `${value}%`; return i; };
+    node.setAttribute("role", "img");
+    node.setAttribute("aria-label", [called(limit) + (limit.used == null ? ": use not known" : `: ${limit.used}% used`), limit.week].filter(Boolean).join(", "));
+    if (limit.used != null && limit.used < limit.gone) node.append(part("room", "width", limit.gone));
+    if (limit.used) node.append(part("used", "width", Math.min(limit.used, 100)));
+    if (limit.gone != null) node.append(part("mark", "left", limit.gone));
+    return node;
+  };
+  const block = limit => {
+    const amount = el("p", limit.used == null ? "pct gap" : "pct", limit.used ?? "Unknown"), gone = el("p", limit.week?.endsWith("then") ? "gone then" : "gone");
+    if (limit.used != null) amount.append(el("small", "", "%"), el("em", "", "used"));
+    gone.style.setProperty("--l", limit.gone);
+    if (limit.week) gone.append(el("span", "", limit.week));
+    const facts = limit.facts.map(([label, text, weekday, rest]) =>  // A phone has no room for the weekday.
+      add(el("div"), el("dt", "", label), add(el("dd", "", text), ...(rest ? [el("span", "weekday", weekday), rest] : []))));
+    return add(own("div", limit),
+      add(el("div", "head"), add(el("div"), add(el("p", "who"), el("i"), called(limit)), amount), add(el("p", "said"), sign(limit.kind), el("span", "", limit.state))),
+      bar(limit), gone, add(el("dl", "when"), ...facts), ...limit.lines.map(text => el("p", "under", text)));
+  };
+
+  const host = el("div"), isle = el("div", "isle num"), pill = el("button", "pill"), body = el("div", "body"), inside = el("span", "inside");
+  const items = el("span", "items"), dues = el("span", "dues"), shares = el("details"), asked = el("span"), grid = el("div", "shares");
+  host.id = "limits";
+  body.id = "limits-body";
+  pill.type = "button";
+  pill.setAttribute("aria-expanded", false);
+  pill.setAttribute("aria-controls", body.id);
+  add(inside, add(el("span", "title", "This week’s limits. "), el("span", "", "Used so far, for the whole account.")), items, dues);
+  add(isle, add(el("h2"), add(pill, inside, drawn({ class: "chev", viewBox: "0 0 12 12" }, ["path", { d: "M1.5 4L6 8.5 10.5 4" }]))), body);
+  add(shares, add(el("summary"), asked, drawn({ viewBox: "0 0 12 12" }, ["path", { d: "M4 1.5L8.5 6 4 10.5" }])), grid,
+    el("p", "aside", "Shares of each tool’s use in these logs, by list price. The percentages above cover the whole account, with other machines and chat, so these are not parts of them."));
+  $("top").append(host);
+
+  const draw = () => {
+    const [week, lines, by] = [DATA.limits.week, DATA.limits.lines, DATA.limits.shares].map(list => list.filter(l => !single() || l.tool === chosen.tool - 1));
+    items.classList.toggle("many", week.length > 3);
+    items.replaceChildren(...week.map(item));
+    dues.replaceChildren(...week.filter(l => l.due).map(l => el("span", "", `${called(l)} ${l.kind === "up" ? "is " : ""}${l.due}`)));
+    dues.hidden = !dues.firstChild;
+    asked.textContent = `What used ${week.length > 1 ? "them" : "it"}, an estimate`;
+    grid.style.setProperty("--n", Math.min(by.length, 3));
+    grid.replaceChildren(...by.map(share => add(el("div"), el("h4", "", called(share) + share.since),
+      ...share.by.map(([repo, part]) => add(el("p"), repo == null ? el("span", "", "Others") : named("span", "", name("repos", repo)), el("b", "", percent(part)))),
+      ...share.notes.map(text => el("small", "", text)))));
+    body.replaceChildren(...week.map(block), ...(by.length ? [shares] : []),
+      el("p", "under", "Run-out times are estimates, to the nearest hour."), ...lines.map(l => el("p", "under", `${called(l)}, ${l.line}`)));
+    host.replaceChildren(week.length ? isle : el("p", "isle nothing", "No reading of this tool’s limit."));
+  };
+
+  const still = matchMedia("(prefers-reduced-motion: reduce)");
+  let motion = [];
+  const toggle = (open, move) => {
+    if (!isle.isConnected || isle.classList.contains("open") === open) return;
+    const size = () => { const { width, height } = isle.getBoundingClientRect(); return { width: `${width}px`, height: `${height}px` }; }, from = size();
+    motion.forEach(m => m.cancel());
+    isle.classList.remove("moving");
+    body.style.width = "";
+    isle.classList.toggle("open", open);
+    pill.setAttribute("aria-expanded", open);
+    if (!move || still.matches) return;
+    const to = size(), grow = isle.animate([from, to], { duration: open ? 420 : 320, easing: "cubic-bezier(.32, .72, 0, 1)" });
+    motion = [grow, ...(open ? [body, inside] : [inside]).map(part => part.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 260, delay: 60, fill: "backwards" }))];
+    isle.classList.add("moving");
+    body.style.width = to.width;  // The words do not move while the card grows.
+    grow.onfinish = () => { isle.classList.remove("moving"); body.style.width = ""; };
+  };
+  pill.onclick = () => toggle(!isle.classList.contains("open"), true);
+
+  const tab = add(el("a"), drawn({ viewBox: "0 0 24 24" }, ["path", { d: "M5.6 17.6a8.6 8.6 0 1 1 12.8 0M12 12.6l3.4-3.6" }]), "Limits");
+  tab.href = "#limits";
+  tab.onclick = () => toggle(true, false);  // Opened first, so that the link scrolls to its final place.
+  $("tabs").classList.add("five");
+  $("tabs").firstElementChild.after(tab);
+  const seen = () => {  // Whether the open card, and not what follows it, is what is read now.
+    const { top, bottom } = isle.getBoundingClientRect();
+    return isle.isConnected && isle.classList.contains("open") && (bottom > innerHeight * .42 || (top + bottom) / 2 > 88);
+  };
+  return { draw, seen };
+})();
+
 /* ---- the islands ---- */
 
 const bar = $("bar"), summary = $("summary");
@@ -728,6 +838,7 @@ const locate = () => {
   let current = 0;
   sections.forEach((section, i) => { if (section.getBoundingClientRect().top < innerHeight * .42) current = i; });
   if (scrollY > 8 && innerHeight + scrollY >= document.documentElement.scrollHeight - 4) current = sections.length - 1;
+  if (tabs[current].hash === "#limits" && !limits.seen()) current = 0;
   $("tabs").style.setProperty("--i", current);
   tabs.forEach((a, i) => i === current ? a.setAttribute("aria-current", "true") : a.removeAttribute("aria-current"));
 };

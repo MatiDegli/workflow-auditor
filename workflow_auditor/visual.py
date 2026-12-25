@@ -24,6 +24,7 @@ from .present import UNITS, acknowledged_count, clean, count, counted, hours, un
 from .query import (Quotes, Selection, _instants, _load, _settle, _view, _Windows, active_hours, agent_intervals,
                     has_times, metrics, parse_zone, reaches, recorded_activity)
 from .model import merge_intervals
+from .quota import DAY, LEAST, WEEK, credit_words, dates_of_use, fell_words, is_old, leading, other_words, shares_of, span, to_hour
 from .status_words import README, causes, missing
 
 PERIODS = (7, 28)
@@ -38,6 +39,9 @@ UNATTRIBUTED = "unattributed"
 TOOLS = {"anthropic": ("claude_code", "Claude Code", "Anthropic", "claude"),
          "openai": ("codex", "Codex", "OpenAI", "codex"),
          "z.ai": (None, "GLM", "GLM", "glm")}
+EVEN = 5  # Points from an even pace that still count as even. From here up the icon is amber and the closed card warns.
+LIMIT_WORDS = {"below": "below pace", "above": "above pace", "even": "even pace", "old": "old reading", "up": "used up", "reset": "not known"}
+NO_DATE = {"lasts": "Lasts to the reset", "already_used_up": "May be used up by now", "too_few_readings": "Too few readings"}
 # Other providers whose names say nothing about who uses them; --hide-names hides every other one.
 PUBLIC = frozenset(("amazon-bedrock", "azure", "deepseek", "google", "groq", "kimi", "lmstudio", "mistral", "moonshot", "ollama",
                     "openrouter", "qwen", "xai"))
@@ -115,6 +119,11 @@ class _Use:
 
 def midnight(day, zone):
     return min(_instants(datetime(day.year, day.month, day.day), zone))
+
+
+def _whole(percent):
+    """To the nearest one; 100 only when it is all."""
+    return round(percent) if percent >= 100 else min(99, round(percent))
 
 
 def _short(name):
@@ -281,6 +290,7 @@ class _Report:
         self.repos = _Names("Repository", hidden, (UNATTRIBUTED,))
         self.roles = _Names("Role", hidden, ROLES)
         self.labels, self.models = _Names("Task", hidden), _Names("Model", False, ("unknown",))
+        self.limit_names = _Names("Limit", hidden)
         self.last_day, self.windows, self.day_starts = _dates(until, zone)
         longest, first = self.windows[max(PERIODS)]
         edges = sorted({t for pair in self.windows.values() for w in pair for t in w} | set(self.day_starts))
@@ -529,20 +539,104 @@ class _Report:
                                    acknowledgments=self.acknowledgments, dispositions=self.dispositions, matched=self.matched,
                                    hours=hours), events
 
-    def data(self, now, hidden):
+    def day(self, moment):
+        local = datetime.fromtimestamp(moment, self.zone)
+        return f"{local:%a, %b} {local.day}"
+
+    def moment(self, moment):
+        return f"{self.day(moment)}, {datetime.fromtimestamp(moment, self.zone):%H:%M}"
+
+    def whose(self, found):
+        provider, name = found["provider"], found["limit"]
+        return {"name": TOOLS[provider][1], "tool": self.providers.index(provider) if provider in self.providers else None,
+                **({} if name in (None, "codex") else {"label": self.limit_names.of(name)})}
+
+    def limit(self, found, now):
+        """One limit of quota.limits() for its card: the same figures, in the words of the page."""
+        minutes, reading, state, points = found["window_minutes"], found["reading"], found["state"], found["points_over_even_pace"] or 0
+        used, read = _whole(reading["used_percent"]), f"{span(now - reading['at'])} before this report"
+        old, resets, result = is_old(found, now), self.moment(found["resets"]), self.whose(found)
+        if minutes != WEEK:  # One line; after its reset there is nothing to say of it.
+            size, unit = next((minutes / n, u) for n, u in ((1440, "day"), (60, "hour"), (1, "minute")) if minutes % n == 0 or n == 1)
+            return None if state == "reset" else {**result, "line": f"{size:g}-{unit} limit: {used}% used{' ' + read if old else ''}, resets {resets}."}
+        even, above = abs(points) < EVEN, points >= EVEN
+        kind = {"reset": "reset", "used_up": "up"}.get(state) or ("old" if old else "above" if above else "even" if even else "below")
+        size = int(abs(points)) if even else round(abs(points))  # Never "even, 5 points above".
+        side = f"{size} point{'s' * (size != 1)} {'above' if points > 0 else 'below'}"
+        said = {"reset": "Not known since the reset", "up": "Used up",
+                "old": "Old reading, " + ("on an even pace then" if even else f"{side} then"),
+                "even": "On an even pace" + (f", {side}" if size else "")}.get(kind, f"{side} an even pace")
+        gone = found["elapsed_percent_now" if state == "reset" else "elapsed_percent_at_reading"]
+        facts, lines, due = [["Resets" if found["resets"] > now else "Reset", resets]], [], None
+        if found["runs_out"]:
+            ends, why = found["runs_out"], found["runs_out"]["no_date"]
+            for label, key in (("This week’s pace", "window_average"), ("Last 24 hours’ pace", "last_24_hours")):
+                weekday, _, rest = self.moment(to_hour(ends[key])).partition(" ") if ends[key] else ("", "", "")
+                facts.append([label, "Runs out ", weekday + " ", rest] if rest else [label, NO_DATE[why[key]]])
+            dates = [to_hour(ends[key]) for key in ("window_average", "last_24_hours") if ends[key]]
+            if above:  # The earlier of the two paces.
+                due = "may be used up by now" if "already_used_up" in why.values() else f"runs out {self.day(min(dates))}" if dates else None
+        elif state == "current" and found["fell_at"] is None:
+            lines.append(f"Too early for a run-out date: it takes {LEAST}% used and {DAY // 3600} hours of the week.")
+        if kind == "up":
+            due = f"used up until {self.day(found['resets'])}"
+        facts.append(["Last reading", f"{used}%, before the reset"] if state == "reset" else ["Read", read])
+        if found["fell_at"] is not None and state != "reset":
+            lines.insert(0, f"The percentage fell {self.moment(found['fell_at'])}: {fell_words(found)}.")
+        if found["credits"]:
+            lines.append(f"Credits: {credit_words(found, now, self.moment, 'before this report')}.")
+        lines += [f"Also seen: {other_words(found, {**other, 'used_percent': _whole(other['used_percent'])}, self.moment)}." for other in found["other_windows"]]
+        return {**result, "colour": TOOLS[found["provider"]][3], "kind": kind, "used": None if state == "reset" else used, "gone": gone,
+                "week": None if gone is None else f"{_whole(gone)}% of the week gone{' then' * (old and state != 'reset')}",
+                "word": LIMIT_WORDS[kind], "due": due, "state": said, "facts": facts, "lines": lines}
+
+    def shares(self, limits):
+        """What used each weekly limit, as `quota` counts it, by repository; once for those of one provider and dates, under
+        the name of the first."""
+        result, tools, windows = [], {tool.provider: tool for tool in self.tools}, {}
+        for limit in limits:
+            if limit["provider"] in self.providers and dates_of_use(limit):
+                windows.setdefault((limit["provider"], dates_of_use(limit)), limit)
+        for (provider, dates), limit in windows.items():
+            tool = tools.get(provider, self.tools[0])
+            selection, events, omitted, crossers = tool.window(tool.full, *dates)
+            view = _view(self.loaded, replace(selection, group_by=("repo",)), self.quotes, events, omitted, tool.full.tree_issues, crossers=crossers,
+                         acknowledgments=self.acknowledgments, dispositions=self.dispositions, matched=self.matched)
+            used = shares_of(view, *dates, ("repo",))
+            if not used:
+                continue
+            first, others = leading([(row["name"], row["share"]) for row in used["repo"]])
+            notes = ["Some of this use could not be read: these are shares of the known part."] if used["status"] == "partial" else used["notes"]
+            if used["unpriced_models"]:
+                notes = [*notes, missing(view, lambda model: clean(_short(model)))[0]]
+            result.append({**self.whose(limit), "since": f", since {self.moment(limit['fell_at'])}" if limit["fell_at"] else "",
+                           "by": [[self.repos.of(name), share] for name, share in first] + ([[None, others]] if others else []), "notes": notes})
+        return result
+
+    def card(self, limits):
+        """The limits of the accounts, for a page that shows today; nothing without a weekly one."""
+        pairs = limits(self.limit) if limits else []
+        shown = [words for _, words in pairs if words]
+        if not any("kind" in limit for limit in shown):
+            return {}
+        return {"limits": {"week": [l for l in shown if "kind" in l], "lines": [l for l in shown if "line" in l],
+                           "shares": self.shares([limit for limit, _ in pairs]), "names": self.limit_names.shown}}
+
+    def data(self, now, hidden, limits):
         book = self.quotes.book
         amounts = {(tool.provider, n): self.amounts(tool, n) for n in PERIODS for tool in self.tools}
         by_day = [self.days(tool) for tool in self.tools]
         # The longest period first, so names are numbered by their hours in it.
         periods = {n: [self.view(tool, n, days, amounts) for tool, days in zip(self.tools, by_day)]
                    for n in sorted(PERIODS, reverse=True)}
+        card = self.card(limits)  # Last, so that it numbers no name before the views do.
         return {**({"activity": self.method} if self.method != "buckets" else {}),  # For document().
                 "zone": self.zone_name, "made": datetime.fromtimestamp(now, self.zone).date().isoformat(),
                 "until": self.last_day.isoformat(), "hidden": hidden, "tools": self.described_tools(),
                 "prices": {"any": bool(book.get("models")), "as_of": book.get("as_of") if isinstance(book.get("as_of"), str) else None},
                 "periods": [{"n": n, "since": datetime.fromtimestamp(self.windows[n][0][0], self.zone).date().isoformat(),
                              "views": periods[n]} for n in PERIODS],
-                "repos": self.repos.shown, "roles": self.roles.shown, "labels": self.labels.shown, "models": self.models.shown}
+                "repos": self.repos.shown, "roles": self.roles.shown, "labels": self.labels.shown, "models": self.models.shown, **card}
 
 
 def _dates(until, zone):
@@ -573,8 +667,8 @@ def default_until(events, zone, now):
     return midnight(last + timedelta(days=1), zone)
 
 
-def figures(store, until=None, tz=None, prices=None, labels=None, acknowledgments=None, hide_names=False, now=None, method="buckets") -> dict:
-    """Everything the page shows, read once and in one snapshot."""
+def figures(store, until=None, tz=None, prices=None, labels=None, acknowledgments=None, hide_names=False, now=None, method="buckets", limits=None) -> dict:
+    """Everything the page shows, read once and in one snapshot. `limits`: gives those of the card, with the words asked for."""
     zone, now = parse_zone(tz), time.time() if now is None else now
     with store.read_snapshot():
         loaded = _load(store)
@@ -583,4 +677,4 @@ def figures(store, until=None, tz=None, prices=None, labels=None, acknowledgment
         assignment = labels.assign(loaded.events) if labels is not None else None
         until = default_until(loaded.events, zone, now) if until is None else until
         return _Report(loaded, book, zone, tz or "UTC", until, assignment, dispositions, matched,
-                       acknowledgments, hide_names, method).data(now, hide_names)
+                       acknowledgments, hide_names, method).data(now, hide_names, limits)

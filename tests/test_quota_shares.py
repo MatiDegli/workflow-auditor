@@ -19,7 +19,7 @@ BOOK = json.loads((REPO / "workflow_auditor/prices/prices-20261223.json").read_t
 NAMES = ("shop-api", "billing", "docs", "search", "mobile", "tools")
 
 
-class SharesTests(NotedCase):
+class SharesCase(NotedCase):
     def setUp(self):
         super().setUp()
         self.claude_logs = self.root / "claude"
@@ -53,6 +53,8 @@ class SharesTests(NotedCase):
         limits, err = self.found("--db", self.db, *argv, **options)
         return [limit.get("used_by") for limit in limits], err
 
+
+class SharesTests(SharesCase):
     def test_each_share_is_that_of_the_report(self):
         """Fault: a share differs from `report` for the same dates: a fork counted twice, another provider or
         window mixed in, use before the window or after the reading, or the response of the reading left out."""

@@ -158,6 +158,12 @@ the days. Its figures are those of `report`, `series` and `runs` for the same da
 incomplete, the page says "at least", rounded down, or "unknown". When the totals are withheld, the headline
 and each panel say that they show the known part. The last section says why.
 
+Under the headline, one line shows how much of each weekly limit is used and how that compares with an even
+pace; it opens into a bar for each limit, with the reset and the run-out dates. These are the figures of `quota`:
+from the Codex logs in the database, and from what `note-quota` recorded in the tool's folder, whichever `--db` is
+given. A percentage covers the whole account, also with one tool selected. The closed line gives a run-out date
+only from 5 points above an even pace. A page with `--until` in the past has no limits, since they are those of now.
+
 Hours are counted in 10-minute blocks, or with `--activity recorded` from the times in the logs. Compare the
 page only with a `report`, `series` or `runs` that has the same `--activity`. The last section says how the hours
 were counted and, for recorded times, what they leave out. The timeline of a run then draws them in about 2,000
@@ -165,7 +171,8 @@ steps: its curve shows the most agents at once in each step. The printed hours c
 
 The file holds the names of repositories, custom roles, providers and, with `--labels`, tasks. The switch on
 the page hides those of repositories, roles and tasks, and only on the screen. To share a report, make it with
-`--hide-names`: the file then has none of them, except providers on a short list of public ones. Model
+`--hide-names`: the file then has none of them, except providers on a short list of public ones. The
+limits stay, and one with a name of its own becomes "Limit 1". Model
 identifiers stay, and so does the time zone of `--tz`. A name that is a path keeps only its last part, with or
 without the option (`org/model` is not taken for a path, nor is a task's name), and the file holds no run or agent identifier and no
 log text. A new report is readable only by you; one that replaces an

@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from datetime import datetime, timezone
 from decimal import Decimal
 from pathlib import Path
@@ -33,10 +33,10 @@ PATIENCE = 3  # Seconds of work before a word about it.
 TIMES = {"as_of", "since", "until", "at", "starts", "resets", "fell_at", "window_average", "last_24_hours", "topped_up_at"}
 NAMES = {"openai": "Codex", "anthropic": "Claude Code"}
 # The sources that the reports choose. A fork repeats its parent's readings, dated at its own start: they would make
-# an old percentage look new. The first condition is for speed: most sources are neither left out nor forks.
+# an old percentage look new. For speed, most sources are neither left out nor forks, and only those with readings are looked at.
 LEFT_OUT = "status='retired' OR :active<>'[]' AND registration NOT IN (SELECT value FROM json_each(:active))"
-OWN = f"""(source_id NOT IN (SELECT id FROM sources WHERE {LEFT_OUT} OR json_extract(detail,'$.codex_copy.parent') IS NOT NULL
-                            OR json_extract(detail,'$.codex_copy.fork'))
+OWN = f"""(source_id NOT IN (SELECT id FROM sources WHERE id IN (SELECT source_id FROM quota) AND ({LEFT_OUT}
+                            OR json_extract(detail,'$.codex_copy.parent') IS NOT NULL OR json_extract(detail,'$.codex_copy.fork')))
   OR source_id NOT IN (SELECT id FROM sources WHERE {LEFT_OUT})
      AND at>:copied+(SELECT at FROM quota WHERE source_id=q.source_id AND n=0))"""
 
@@ -191,7 +191,11 @@ def last_sessions(folder: Path, now: float) -> list[tuple]:
 
 def used_by(store: Store, provider: str, since: float, until: float) -> dict | None:
     """The shares of the provider's logged use, by the list price that `report` gives as its share; None without use."""
-    result = report(store, Selection(since, until, providers=(provider,), group_by=("repo", "model", "role")))
+    return shares_of(report(store, Selection(since, until, providers=(provider,), group_by=("repo", "model", "role"))), since, until)
+
+
+def shares_of(result: dict, since: float, until: float, keys: tuple = ("repo", "model", "role")) -> dict | None:
+    """`used_by` from a report of those dates that is grouped by `keys`."""
     summary, coverage = result["summary"], result["coverage"]
     prices, unpriced = summary["list_estimates"], coverage.get("unpriced_models", [])
     notes = [sentence for sentence, _ in explain(result)] if result["status"] == "partial" else []
@@ -204,7 +208,7 @@ def used_by(store: Store, provider: str, since: float, until: float) -> dict | N
     whole = Decimal(prices[0]["known_max"]) if len(prices) == 1 else 0
     if not summary["events"] or not (whole or unpriced or notes):
         return None
-    shares: dict[str, Counter] = {key: Counter() for key in ("repo", "model", "role")}
+    shares: dict[str, Counter] = {key: Counter() for key in keys}
     for group in result["groups"] if whole else ():
         for key, names in shares.items():
             names[group["group"][key]] += sum(Decimal(price["known_max"]) for price in group["list_estimates"])
@@ -214,14 +218,20 @@ def used_by(store: Store, provider: str, since: float, until: float) -> dict | N
             "unpriced_models": unpriced, "notes": notes}
 
 
+def dates_of_use(limit: dict) -> tuple[int, int] | None:
+    """For the shares of a weekly limit: from the start of the window in force, or its last fall, to its reading."""
+    since, until = int(limit["fell_at"] or limit["starts"]), int(limit["reading"]["at"]) + 1  # The record of the reading holds use too.
+    # A reset given late by some seconds, or rounded up, can put the start after the reading.
+    return (since, until) if limit["window_minutes"] == WEEK and limit["state"] != "reset" and since < until else None
+
+
 def add_shares(store: Store, found: list[dict]) -> None:
-    """`used_by` for each weekly limit: from the start of the window in force, or its last fall, to its reading."""
+    """`used_by` for each weekly limit."""
     windows: dict[tuple, list[dict]] = {}
     for limit in found:
-        since, until = int(limit["fell_at"] or limit["starts"]), int(limit["reading"]["at"]) + 1  # The record of the reading holds use too.
-        # A reset given late by some seconds, or rounded up, can put the start after the reading.
-        if limit["window_minutes"] == WEEK and limit["state"] != "reset" and since < until:
-            windows.setdefault((limit["provider"], since, until), []).append(limit)
+        dates = dates_of_use(limit)
+        if dates:
+            windows.setdefault((limit["provider"], *dates), []).append(limit)
     slow = threading.Timer(PATIENCE, aside, ["Reading the logged use, to show what used each weekly limit."])
     slow.start()
     try:
@@ -277,14 +287,47 @@ def span(seconds: float) -> str:
     return f"{seconds / size:.0f} {unit}"
 
 
+def is_old(limit: dict, now: float) -> bool:
+    """A reading from more than a tenth of the window ago: old enough to mislead."""
+    return now - limit["reading"]["at"] > limit["window_minutes"] * 6
+
+
+def to_hour(moment: float) -> float:
+    return (moment + 1800) // 3600 * 3600
+
+
+def fell_words(limit: dict) -> str:
+    return ("a reset given early, or another account with the same reset"
+            + {"status_line": ", or an old value from an idle session", "typed": ", or a percentage typed wrong"}.get(limit["reading"]["source"], "")
+            + ("; so no run-out date" if limit["window_minutes"] >= 1440 else ""))
+
+
+def credit_words(limit: dict, now: float, day: Callable[[float], str], ago: str = "ago") -> str:
+    c, week = limit["credits"], "week" if limit["window_minutes"] == WEEK else "window"
+    return (f"balance {c['balance']}, read {span(now - c['at'])} {ago}"
+            + (f"; at least {c['at_least_spent']} spent this {week}" if c["at_least_spent"] else "")
+            + (f"; topped up {day(c['topped_up_at'])}" if c["topped_up_at"] else ""))
+
+
+def other_words(limit: dict, other: dict, day: Callable[[float], str]) -> str:
+    return (f"{other['used_percent']:.0f}%, resets {day(other['resets'])}; another account, or a limit that was reset early"
+            + (", or a reset typed wrong" if "typed" in (limit["reading"]["source"], other["source"]) else ""))
+
+
+def leading(rows: list[tuple]) -> tuple[list[tuple], float]:
+    """The `(name, share)` that a short list shows, and the share of the others."""
+    first = [row for n, row in enumerate(rows) if n < SHOWN - (len(rows) > SHOWN) or row[0] in ("unattributed", "unknown")]
+    return first, sum(share for _, share in rows) - sum(share for _, share in first) if len(first) < len(rows) else 0
+
+
 def shares_text(used: dict) -> list[tuple[str, str]]:
     """The lines of `used_by`: a label and its words. The roles are in JSON alone."""
     lines, paths = [], short_names([row["name"] for row in used["repo"]])
     for key, label in (("repo", "repository"), ("model", "model")):
         rows = [(paths.get(row["name"], row["name"]) if key == "repo" else row["name"], row["share"]) for row in used[key]]
-        first = [row for n, row in enumerate(rows) if n < SHOWN - (len(rows) > SHOWN) or row[0] in ("unattributed", "unknown")]
+        first, others = leading(rows)
         if len(first) < len(rows):
-            first.append(("others", sum(share for _, share in rows) - sum(share for _, share in first)))
+            first.append(("others", others))
         if rows:
             lines.append((label, "   ".join(f"{clean(name)} " + ("<1%" if share < 0.005 else f"{share:.0%}") for name, share in first)))
     if used["unpriced_models"]:
@@ -320,7 +363,7 @@ def text(found: list[dict], now: float, margin: float | None = None) -> str:
         judged = margin is not None and minutes >= 1440
         age, week = now - reading["at"], "week" if minutes == WEEK else "window"
         used = f"{reading['used_percent']:.0f}% used"
-        dated = used + (f" {span(age)} ago" if age > minutes * 6 else "")  # A tenth of the window: old enough to mislead.
+        dated = used + (f" {span(age)} ago" if is_old(limit, now) else "")
         size, unit = next((minutes / n, u) for n, u in ((1440, "day"), (60, "hour"), (1, "minute")) if minutes % n == 0 or n == 1)
         name = NAMES.get(limit["provider"], limit["provider"])
         name += f" ({limit['limit']})" if limit["limit"] not in (None, "codex") else ""
@@ -339,12 +382,10 @@ def text(found: list[dict], now: float, margin: float | None = None) -> str:
             line(head, f"{dated}, {limit['elapsed_percent_at_reading']:.0f}% of the {week} gone: {pace(limit['points_over_even_pace'])}")
             line(read, window)
         if limit["fell_at"] is not None and limit["state"] != "reset":
-            line("  fell", f"{day(limit['fell_at'])}: a reset given early, or another account with the same reset"
-                 + {"status_line": ", or an old value from an idle session", "typed": ", or a percentage typed wrong"}.get(reading["source"], "")
-                 + ("; so no run-out date" if minutes >= 1440 else ""))
+            line("  fell", f"{day(limit['fell_at'])}: {fell_words(limit)}")
         if limit.get("runs_out"):
             why, words = limit["runs_out"]["no_date"], {"lasts": "it lasts", "already_used_up": "already used up", "too_few_readings": "too few readings"}
-            ends = [f"{which} " + (words[why[key]] if key in why else f"about {day((end + 1800) // 3600 * 3600)}, {span(resets - end)} before the reset")
+            ends = [f"{which} " + (words[why[key]] if key in why else f"about {day(to_hour(end))}, {span(resets - end)} before the reset")
                     for which, key, end in ((f"at this {week}'s average,", "window_average", limit["runs_out"]["window_average"]),
                                             ("at the pace of the last 24 hours,", "last_24_hours", limit["runs_out"]["last_24_hours"]))]
             both = list(why.values()) == ["lasts", "lasts"]
@@ -352,13 +393,9 @@ def text(found: list[dict], now: float, margin: float | None = None) -> str:
             if not both:
                 line("", ends[1])
         if limit["credits"] and minutes >= 1440:
-            c = limit["credits"]
-            line("  credits", f"balance {c['balance']}, read {span(now - c['at'])} ago"
-                 + (f"; at least {c['at_least_spent']} spent this {week}" if c["at_least_spent"] else "")
-                 + (f"; topped up {day(c['topped_up_at'])}" if c["topped_up_at"] else ""))
+            line("  credits", credit_words(limit, now, day))
         for other in limit["other_windows"]:
-            line("  also seen", f"{other['used_percent']:.0f}%, resets {day(other['resets'])}; another account, or a limit that was reset early"
-                 + (", or a reset typed wrong" if "typed" in (reading["source"], other["source"]) else "")
+            line("  also seen", other_words(limit, other, day)
                  + ("; " + gate(other["used_percent"], other["elapsed_percent_now"]) if judged else ""))
         if judged:
             line("  margin", "the window that was read has ended, so it closes nothing" if limit["state"] == "reset"
@@ -406,20 +443,38 @@ def recorded_notes(trouble: list[str]) -> list[tuple]:
     return notes
 
 
-def weekly_lines(store: Store, claude: bool, now: float) -> list[str]:
-    """For the command without arguments: a line for each weekly limit, and how to record Claude's when it has use and
-    no reading. Whatever fails is a line on stderr: the report is what was asked for."""
+def readable(store: Store, now: float) -> tuple[list[dict], bool]:
+    """The limits of the database and of `note-quota`, for a report that shows them beside its own figures, and whether
+    all the notes were read. Whatever fails is a line on stderr: the report is what was asked for."""
     rows, trouble = [], []
     try:
         rows = stored(store, now)
     except ValueError as exc:
         aside(f"Codex's limits are not shown: {exc}")
-    found = limits(rows + recorded_notes(trouble), now)
-    lines = [text([limit], now).partition("\n")[0] for limit in found if limit["window_minutes"] == WEEK]
-    if claude and not trouble and not any(l["provider"] == "anthropic" for l in found):
-        lines.append(f"Claude Code does not log its percentage; `{started_as()} note-quota --help` shows how to record it")
+    notes = recorded_notes(trouble)
     for words in trouble:
         aside(words)
+    return limits(rows + notes, now), not trouble
+
+
+def for_page(store: Store, now: float, words: Callable[[dict, float], dict | None]) -> list[tuple]:
+    """The same for `html`, each with its `words`. No reading may stop the page: its other figures do not need them."""
+    try:
+        found = readable(store, now)[0]
+        json.dumps(plain(found), allow_nan=False)  # What `quota` could not print, the page cannot show.
+        return [(limit, words(limit, now)) for limit in found]
+    except (*SHAPE_ERRORS, ArithmeticError, OSError, sqlite3.Error) as exc:
+        aside(f"The limits are not shown: {exc or type(exc).__name__}")
+        return []
+
+
+def weekly_lines(store: Store, claude: bool, now: float) -> list[str]:
+    """For the command without arguments: a line for each weekly limit, and how to record Claude's when it has use and
+    no reading."""
+    found, whole = readable(store, now)
+    lines = [text([limit], now).partition("\n")[0] for limit in found if limit["window_minutes"] == WEEK]
+    if claude and whole and not any(l["provider"] == "anthropic" for l in found):
+        lines.append(f"Claude Code does not log its percentage; `{started_as()} note-quota --help` shows how to record it")
     return lines
 
 

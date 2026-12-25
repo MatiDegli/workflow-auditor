@@ -29,7 +29,7 @@ class DemoMonthTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name).resolve()
         homes = {'HOME': str(self.root), 'USERPROFILE': str(self.root), 'CLAUDE_CONFIG_DIR': str(self.root / 'claude-home'),
-                 'CODEX_HOME': ''}
+                 'CODEX_HOME': '', 'WORKFLOW_AUDITOR_HOME': ''}
         patch = mock.patch.dict(os.environ, homes)
         patch.start()
         self.addCleanup(patch.stop)

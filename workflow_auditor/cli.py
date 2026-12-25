@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import replace
 from datetime import datetime, timezone
 from decimal import Decimal
+from functools import partial
 from pathlib import Path
 import argparse
 import json
@@ -714,8 +715,10 @@ def main(argv: list[str] | None = None) -> int:
                     raise ValueError("acknowledgments file cannot be read") from None
                 acknowledgments = parse_acknowledgments(raw)
             if args.command == "html":
-                data = figures(store, timestamp(args.until) if args.until else None, args.tz, prices,
-                               read_labels(args.labels) if args.labels else None, acknowledgments, args.hide_names, method=args.activity)
+                now, until = time.time(), timestamp(args.until) if args.until else None
+                past = until is not None and until <= now  # Its page has no limits, since they are those of now.
+                data = figures(store, until, args.tz, prices, read_labels(args.labels) if args.labels else None, acknowledgments,
+                               args.hide_names, now, args.activity, None if past else partial(quota.for_page, store, now))
                 write(args.output, document(data))
                 name_database(default_db)
                 statuses = "; ".join(f"{p['n']} days: {p['views'][0]['status']}" for p in data["periods"])
