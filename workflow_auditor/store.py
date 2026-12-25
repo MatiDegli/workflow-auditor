@@ -104,6 +104,12 @@ def unpack(scopes: dict[tuple[str, int], dict], row: tuple) -> dict:
     return data
 
 
+def later_fields(data: dict) -> list[str]:
+    """What a stored event holds that this version does not know: a later one can add a field without a new schema."""
+    counts = data["tokens"] if isinstance(data.get("tokens"), dict) else {}
+    return sorted({*data} - {*Event.__dataclass_fields__} | {*counts} - {*COUNTS})
+
+
 class Store:
     def __init__(self, path: str | Path, readonly: bool = False, say: Callable[[str], None] = lambda text: None):
         """Readers open an existing auditor database read-only; writers create a missing one but never
@@ -115,7 +121,7 @@ class Store:
         self._group: list | None = None  # Inside grouped(), the writes that wait for flush().
         self.codex_history: dict = {"issues": [], "coverage": {}}  # Filled by events(), as `rest`.
         self.rest: Counter[Unread] = Counter()
-        path = Path(path)
+        self.path = path = Path(path)
         existing = path.exists()
         if readonly and not existing:
             raise ValueError(f"Database does not exist; ingest first: {path}")
@@ -726,7 +732,13 @@ class Store:
                             continued.add(source_id)
                         else:
                             unbased[source_id] = data.get("at")
-                event = Event.from_data(data)
+                try:
+                    event = Event.from_data(data)
+                except TypeError as exc:
+                    if fields := later_fields(data):
+                        raise ValueError(f"A newer version of workflow-auditor wrote to this database, or a row is damaged (field {', '.join(fields)}): "
+                                         f"upgrade to read it: {self.path}") from exc
+                    raise
                 grouped[event.key].append(event)
                 claude[event.key] = claude.get(event.key, True) and kinds[source_id] == "claude"
                 if kinds[source_id] == "claude":

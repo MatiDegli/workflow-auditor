@@ -64,6 +64,13 @@ class StrictnessTests(unittest.TestCase):
         self.put('x', b'1', 'json'); self.put('x', b'1', 'md')
         self.assertIn('missing or ambiguous', self.fails('x', '1'))
 
+    def test_a_missing_file_fails_and_is_named(self):
+        """Fault: a label without its file passes, or stops with an error that does not say which file."""
+        frozen_output.declare('m', ['none']); self.addCleanup(frozen_output.DECLARED.discard, ('m', 'none'))
+        with self.assertRaisesRegex(AssertionError, 'missing or ambiguous: .*none'):
+            frozen_output.read('m', 'none')
+        self.assertIn('missing or ambiguous', self.fails('none', ''))
+
     def test_an_undeclared_label_fails(self):
         self.put('u', b'1', declare=False)
         self.assertIn('is not declared', self.fails('u', '1'))

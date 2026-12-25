@@ -92,6 +92,16 @@ class CategoryTests(unittest.TestCase):
     def breakdown(self, book=None, **selection):
         return category_breakdown(self.store, Selection(**selection), book)
 
+    def test_the_activity_method_changes_the_status_alone(self):
+        """Fault: the option is ignored, an amount depends on it, or the help does not say what it does here."""
+        self.put([event('a', activity_start=None, activity_end=None, activity_basis=None)])
+        found = {method: json.loads(self.command('--activity', method)[1]) for method in ('buckets', 'observed', 'recorded')}
+        self.assertEqual({method: result.pop('status') for method, result in found.items()},
+                         {'buckets': 'ready', 'observed': 'ready_with_missing_metrics', 'recorded': 'ready'})
+        self.assertEqual(found['buckets'], found['observed'])
+        self.assertEqual(found['buckets'], found['recorded'])
+        self.assertIn('No amount here depends on it', ' '.join(self.command('--help')[1].split()))
+
     def command(self, *args):
         out, err = io.StringIO(), io.StringIO()
         with redirect_stdout(out), redirect_stderr(err):

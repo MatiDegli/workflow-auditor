@@ -1,7 +1,8 @@
 """Stored events are columns; a database of an earlier version, with a JSON payload for each, is converted once."""
-from contextlib import closing, nullcontext
+from contextlib import closing, nullcontext, redirect_stderr
 from dataclasses import replace
 from unittest import mock
+import io
 import json
 import os
 import sqlite3
@@ -123,6 +124,32 @@ class StoredTests(LayoutCase):
             store.put_config({"sources": [{"name": "claude"}]})
             self.assertEqual([(r["registration"], r["observations"]) for r in store.inactive_registrations()],
                              [("claude2", 1), ("codex", 7), ("glm_report", 1)])
+
+
+class LaterVersionTests(LayoutCase):
+    def test_a_field_of_a_later_version(self):
+        """Fault: a later version stored a field more without a new schema, and every command stops with a bare TypeError."""
+        changes = {"paused_until": "UPDATE observations SET more='{\"paused_until\": 5.0}' WHERE event_key='o2'",
+                   "queue": "UPDATE scopes SET data=json_set(data,'$.queue','fast') WHERE source_id='codex'",
+                   "cache_audio": "UPDATE observations SET more=json_set(more,'$.tokens.cache_audio',1) WHERE event_key='huge'"}
+        for field, change in changes.items():
+            self.db.unlink(missing_ok=True)
+            self.fill()
+            with closing(sqlite3.connect(self.db)) as db, db:
+                self.assertGreater(db.execute(change).rowcount, 0)
+            for command in ("report", "runs", "context", "categories"):
+                with self.subTest(field, command=command), redirect_stderr(io.StringIO()) as err:
+                    self.assertEqual(cli.main([command, "--db", str(self.db)]), 2)
+                    self.assertEqual(json.loads(err.getvalue()), {"error": "ValueError", "message": (
+                        f"A newer version of workflow-auditor wrote to this database, or a row is damaged (field {field}): upgrade to read it: {self.db}")})
+
+    def test_a_damaged_row_is_not_taken_for_a_later_version(self):
+        """Fault: any row that cannot be read asks for an upgrade that would not help."""
+        self.fill()
+        with closing(sqlite3.connect(self.db)) as db, db:
+            db.execute("UPDATE observations SET more='{\"tokens\": null}' WHERE event_key='huge'")
+        with closing(Store(self.db, readonly=True)) as store, self.assertRaises(TypeError):
+            store.events()
 
 
 class ConversionTests(LayoutCase):

@@ -11,6 +11,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import tracemalloc
 import unittest
 from unittest import mock
 
@@ -233,6 +234,26 @@ class PointerTests(unittest.TestCase):
         (other / 'PRICE_BOOK').symlink_to(other / 'target')
         with self.assertRaisesRegex(ValueError, 'is missing, is not a regular file'):
             price_book_in_force(other)
+
+    def test_a_long_pointer_is_not_read_whole(self):
+        """Fault: the reader has no limit, and a huge file in the pointer's place fills the memory."""
+        self.pointer('')
+        with open(self.root / 'PRICE_BOOK', 'wb') as handle:
+            handle.truncate(8_000_000)
+        tracemalloc.start()
+        self.addCleanup(tracemalloc.stop)
+        with self.assertRaisesRegex(ValueError, 'is not one line'):
+            price_book_in_force(self.root)
+        self.assertLess(tracemalloc.get_traced_memory()[1], 1_000_000)
+
+    def test_an_executable_book_is_a_book(self):
+        """Fault: a book with mode 755, which every file of a Windows disk can have under WSL, is refused."""
+        self.pointer('prices-20260101.json\n')
+        for name in ('PRICE_BOOK', 'prices-20260101.json'):
+            (self.root / name).chmod(0o755)
+        self.assertEqual(price_book_in_force(self.root), self.root / 'prices-20260101.json')
+        with mock.patch.object(cli, 'PRICES', self.root):
+            self.assertEqual(resolve_price_book('prices-20260101.json', self.root / 'none' / 'prices-20260101.json'), self.root / 'prices-20260101.json')
 
     def test_in_force_is_resolved_from_the_pointer_at_each_ingest(self):
         """Fault: the book's name is still written in code, or `in-force` is fixed when the configuration is written."""

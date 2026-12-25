@@ -132,9 +132,11 @@ shipped example uses `prices-20261022.json`, whose date its expected output name
 (`prices-20261022.json`, unless a file of that name is where the path would lead) or a path. Each
 model declares rates per million tokens and a unit; USD and credits are never added together. Models without a
 rate stay unpriced and keep their tokens; GLM has no invented dollar rate. For Claude Code, fast
-mode doubles the rates and `inference_geo: "us"` multiplies them by 1.1. A response with known zero
-usage is priced at 0. CLI-reported cost, list equivalent, billed money and quota deduction are
-separate fields; the last two stay `null`.
+mode doubles the rates and `inference_geo: "us"` multiplies them by 1.1. Codex use in Fast or
+Ultrafast mode is priced at the Standard rate, because this version does not read the speed of a
+Codex request: its list estimate is then too low. A response with known zero usage is priced at 0.
+CLI-reported cost, list equivalent, billed money and quota deduction are separate fields; the last
+two stay `null`.
 
 When a price book leaves events unpriced, `coverage.unpriced_models` names each provider and model
 with unpriced events, its known token subtotals and the reason; the Markdown report lists the same

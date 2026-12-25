@@ -408,6 +408,16 @@ class SeriesCompareTests(unittest.TestCase):
         text = p.text_compare(self.comparison(group_by=("agent",)))
         self.assertTrue(any(x.startswith("— ") for x in text.splitlines())); self.assertNotIn("None", text)
 
+    def test_no_grouping(self):
+        """Fault: report or compare fails without a grouping, or shows the one group beside the equal total."""
+        r = self.comparison(group_by=())
+        for text, totals in ((p.text_compare(r), 2), (p.text_report(r["before"]), 1)):
+            rows = text.splitlines()
+            heads = [i for i, row in enumerate(rows) if row.startswith("Group ")]
+            self.assertEqual(len(heads), totals)
+            for i in heads:
+                self.assertRegex(rows[i+1], "^─+$"); self.assertRegex(rows[i+2], r"^Total\s+\d")
+
     def test_partial_note(self):
         """Fault: series omits the partial-period note or prints it without a partial period."""
         r = self.trend(); note = "Partial periods show known subtotals."

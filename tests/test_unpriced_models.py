@@ -347,6 +347,21 @@ class UnpricedModelsTests(unittest.TestCase):
                 [line] = [x for x in markdown(self.view()).splitlines() if x.startswith(head)]
                 self.assertEqual(line, head + text + '.')
 
+    def test_markdown_keeps_a_backslash_in_a_name(self):
+        """Fault: Markdown takes a backslash of a name as its own: it hides it, or the escaped pipe after it is a bare one."""
+        for model, text in (('example\\_model', 'example\\\\_model'), ('example\\|model', 'example\\\\\\|model')):
+            with self.subTest(model=model):
+                self.put([event('a', model)])
+                self.assertIn(f'- Models with unpriced events: {text} (test, 1 event, not in the price book).', markdown(self.view()).splitlines())
+
+    def test_markdown_keeps_a_group_name_in_its_cell(self):
+        """Fault: a backslash or a line break in a repository's name changes the name, or breaks the table's row."""
+        self.put([event('a', 'known-model', repo='a\\_b\n# H|c')])
+        cell = 'repo=a\\\\_b&#10;# H\\|c |'
+        self.assertIn(f'\n| {cell} 1 |', markdown(report(self.store, Selection(group_by=('repo',)))))
+        dated = Selection(since=START, until=START + 86400, group_by=('repo',))
+        self.assertIn(f'| {cell} ', markdown(series(self.store, dated, 'day', 'UTC')))
+
     def test_markdown_breaks_ties_in_reason_order_and_follows_the_larger_count(self):
         self.put([event('a', 'tiered-model', tokens=GAP, speed='mismatch'), event('b', 'tiered-model', tokens=GAP, geo='mismatch'),
                   event('c', 'tiered-model', tokens=GAP), event('d', 'tiered-model', tokens=GAP)])

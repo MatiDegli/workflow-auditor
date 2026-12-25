@@ -140,7 +140,7 @@ def markdown(result: dict, options: tuple[str, ...] = ("--db",), explained: bool
             names.append(f"{entry['model']} ({entry['provider']}, {entry['unpriced_events']} "
                          f"{'event' if entry['unpriced_events'] == 1 else 'events'}, {UNPRICED_WORDS[reason]})")
         # Model and provider names come from the logs: a pipe or a line break in one must not break out of the bullet.
-        return ["- Models with unpriced events: " + "; ".join(names).replace("|", "\\|").replace("\r", "&#13;").replace("\n", "&#10;") + "."]
+        return ["- Models with unpriced events: " + cell("; ".join(names)) + "."]
 
     if result.get("schema") == "workflow_auditor.runs.v1":
         lines = ["# Runs ranked by list estimate", "", f"Status: {result['status']}. Registered sources only; estimates are not billing.", "",
@@ -265,7 +265,7 @@ def markdown(result: dict, options: tuple[str, ...] = ("--db",), explained: bool
             # an empty group column, so its status still shows.
             for row in (period["groups"] or [None]) if grouped else [None]:
                 summary = row if row is not None else period["summary"]
-                cells = ([", ".join(f"{k}={v}" for k, v in row["group"].items()).replace("|", "\\|") if row is not None else ""]
+                cells = ([cell(", ".join(f"{k}={v}" for k, v in row["group"].items())) if row is not None else ""]
                          if grouped else []) + [
                     period["start_local"] + ("*" if period["clipped"] else ""),
                     period["status"] + (" (source issues acknowledged)" if acknowledged_count(period) else ""), str(summary["events"]),
@@ -310,7 +310,7 @@ def markdown(result: dict, options: tuple[str, ...] = ("--db",), explained: bool
     if bullets:
         lines[3:3] = ["", *bullets]
     for row in result["groups"]:
-        label = ", ".join(f"{k}={v}" for k, v in row["group"].items()).replace("|", "\\|")
+        label = cell(", ".join(f"{k}={v}" for k, v in row["group"].items()))
         lines.append(f"| {label} | {row['events']} | {display(row['activity']['agent_hours'])} | {row['tokens']['input_total']} | {row['tokens']['output_total']} | {costs(row)} | {costs(row, True)} |")
     lines += ["", "List estimates:", ""]
     for estimate in summary["list_estimates"]:
@@ -617,7 +617,8 @@ def main(argv: list[str] | None = None) -> int:
                              help="Comma-separated: repo,provider,role,agent,model,client,run,label (label needs --labels)")
         sub.add_argument("--activity", choices=("buckets", "observed", "recorded"), default="buckets",
                          help="How agent-hours are counted: 10-minute blocks (default), only the intervals that normalized input gives, "
-                              "or the recorded times of each answer and its tools")
+                              "or the recorded times of each answer and its tools"
+                              + (". No amount here depends on it: only the status, which tells when agent-hours are missing" if command in ("categories", "context") else ""))
         sub.add_argument("--bucket-seconds", type=int, default=600)
         sub.add_argument("--prices", help="Revalue with another dated price book: a file, in-force, or the name of a shipped book")
         sub.add_argument("--format", choices=("json", "markdown") if command in ("runs", "context", "categories") else ("json", "markdown", "text", "auto"),

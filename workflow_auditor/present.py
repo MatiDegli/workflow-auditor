@@ -321,7 +321,8 @@ def report_table(result, width=100, color=False, unicode=True):
     s, sel = result["summary"], result["selection"]
     partial = result["status"] == "partial"
     units = price_units([s])
-    keys = list(result["groups"][0]["group"]) if result["groups"] else ["group"]
+    groups = [g for g in result["groups"] if g["group"]]  # Without a grouping, the one group is the total.
+    keys = list(groups[0]["group"]) if groups else ["group"]
     repos = {g["group"]["repo"] for g in result["groups"] if "repo" in g["group"]} | set(sel["repos"])
     names = short_names(repos)
     single = len(units) == 1
@@ -348,7 +349,7 @@ def report_table(result, width=100, color=False, unicode=True):
         return tuple(-Decimal(found[u]["known_max"]) if u in found else Decimal(1) for u in units) + (bool(row["unpriced_events"]), -row["events"], tuple(clean(v) for v in row["group"].values()))
 
     rows = [[clean(UNKNOWN if not isinstance(v, str) else names.get(v, v) if k == "repo" else v) for k, v in g["group"].items()] + cells(g)
-            for g in sorted(result["groups"], key=sort_key)]
+            for g in sorted(groups, key=sort_key)]
     total = ["Total"] + [""] * (len(keys)-1) + cells(s, True)
     head = [{"repo": "Repository"}.get(k, k.title()) for k in keys] + ["Events", "Agent-h", "Input", "Output"] + ["List " + UNITS.get(u, clean(u)) for u in units]
     head += [] if units else ["List estimate"]
