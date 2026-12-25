@@ -7,19 +7,22 @@ of `query.py`. A figure is a pair [value, state]; the state says what the value 
 said only of dates known to be empty."""
 from __future__ import annotations
 
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
 from dataclasses import replace
 from datetime import datetime, timedelta
 from functools import cached_property
+from operator import attrgetter
+from typing import NamedTuple
+import math
 import re
 import time
 
 from .acknowledgments import match_acknowledgments
 from .labels import UNLABELED
-from .present import UNITS, acknowledged_count, clean, count, counted, unknown_usage
-from .query import (Quotes, Selection, _instants, _load, _settle, _view, _Windows, activity, agent_intervals,
-                    metrics, parse_zone)
+from .present import UNITS, acknowledged_count, clean, count, counted, hours, unknown_usage
+from .query import (Quotes, Selection, _instants, _load, _settle, _view, _Windows, active_hours, agent_intervals,
+                    has_times, metrics, parse_zone, reaches, recorded_activity)
 from .model import merge_intervals
 from .status_words import README, causes, missing
 
@@ -27,6 +30,7 @@ PERIODS = (7, 28)
 LARGEST = 8  # Runs with a timeline.
 BUCKET = 600  # Seconds; the default activity grain of report.
 LONG_GAP = 7200  # A pause of a run longer than this is drawn short.
+DRAWN = 2000  # Steps in a timeline of recorded times. The widest screens show each in about a pixel.
 NAME_LIMIT = 120
 ROLES = ("lead", "implementer", "reviewer", "scout", "unknown")  # Not names: the same in every history.
 UNATTRIBUTED = "unattributed"
@@ -80,9 +84,14 @@ class _Use:
         self.selection, self.trust = selection, trust
         self.rows, self.crossers, self.withheld = list(rows), list(crossers), list(withheld)
 
+    @property
+    def totals(self):
+        """The totals that cross a date. The other crossers are answers dated outside: only their hours count here."""
+        return [e for e in self.crossers if e.time_kind == "aggregate"]
+
     @cached_property
     def activity(self):
-        return activity(self.rows + self.crossers, self.selection, self.trust)
+        return active_hours(self.rows + self.crossers, self.selection, self.trust)
 
     def hours(self, name="agent_hours"):
         return figure(self.activity["known_" + name], self.activity[name],
@@ -143,35 +152,129 @@ class _Names:
 class _Tool:
     """One value of the page's tool control: every event, or those of one provider."""
 
-    def __init__(self, near, thin, provider):
+    def __init__(self, near, thin, provider, method):
         self.provider = provider
-        self.selection = Selection(providers=(provider,) if provider else (), group_by=())
-        self.full = _Windows(near, self.selection)  # For amounts: every event.
-        self.thin = _Windows(thin, self.selection)  # For hours: one event per ten-minute block.
+        chosen = Selection(providers=(provider,) if provider else (), group_by=())
+        self.full = _Windows(near, chosen)  # For amounts: every event.
+        self.thin = _Windows(thin, replace(chosen, activity=method))  # For hours: what _thin() keeps.
 
     def window(self, source, start, end):
         crossers = []
         events, omitted = source.events(start, end, crossers)
-        return replace(self.selection, since=start, until=end), events, omitted, crossers
+        return replace(source.selection, since=start, until=end), events, omitted, crossers
 
 
-def _thin(events, since, until, edges):
-    """One event for each block of activity, since hours need no more; events without a point in time all stay."""
-    seen, kept = set(), []
+def _thin(events, selection, edges):
+    """One event for each block of activity, since hours need no more; events without a point in time all stay. For the
+    recorded hours, those with times are joined instead: by what they are grouped by and the dates that hold them."""
+    seen, kept, timed = set(), [], defaultdict(list)
     for e in events:
         if e.time_kind == "point" and e.at is not None:
-            if not since <= e.at < until:
+            joins = selection.activity == "recorded" and has_times(e)
+            if not selection.since <= e.at < selection.until and not (joins and reaches(e, selection)):
                 continue
-            key = (e.agent, e.provider, e.repo, e.role, e.model, e.run, e.at // BUCKET, bisect_right(edges, e.at))
+            key = (e.agent, e.provider, e.repo, e.role, e.model, e.run, None if joins else e.at // BUCKET, bisect_right(edges, e.at))
+            if joins:
+                timed[key].append(e)
+                continue
             if key in seen:
                 continue
             seen.add(key)
         kept.append(e)
-    return kept
+    return kept + [stretch for key, group in timed.items() for stretch in _joined(key[:6], group)]
+
+
+class _Stretch(NamedTuple):
+    """Joined events of one agent. It has only what hours and their groups read of an Event, and costs a tenth of one."""
+    agent: str
+    provider: str
+    repo: str
+    role: str
+    model: str
+    run: str
+    client: str
+    parent: str | None
+    at: float
+    activity_start: float
+    activity_end: float
+    shell_until: float | None
+    unclear_until: float | None
+    activity_basis: str = "native"
+    time_kind: str = "point"
+
+
+def _joined(key, group):
+    """As few stretches as give the same hours: one for each time of work without a pause, with the latest end of the waiting
+    in the shell and of the unclear time that start in it. What those cover before the work ends counts as work anyway."""
+    parts, latest = [], -math.inf
+    for e in sorted(group, key=attrgetter("activity_start")):
+        if e.activity_start > latest:
+            part = [e.activity_start, e.activity_end, None, None]
+            parts.append(part)
+            latest = e.activity_end
+        elif e.activity_end > latest:
+            part[1] = latest = e.activity_end
+        for n, until in ((2, e.shell_until), (3, e.unclear_until)):
+            if until is not None and (part[n] is None or until > part[n]):
+                part[n] = until
+    # One of no length says only that the group was there. It stays, since the hours of a group can be 0.
+    return [_Stretch(*key, group[0].client, group[0].parent, group[0].at, *part) for part in parts]
+
+
+def _worth(events, key, selection):
+    """How much of the events each value has: blocks, or seconds of work by the recorded times."""
+    found = Counter()
+    for e in events:
+        found[key(e)] += e.activity_end - e.activity_start if selection.activity == "recorded" and has_times(e) else BUCKET
+    return found
+
+
+def _bars(active, after, step, spans):
+    """The times of an agent as the timeline draws them: as one where less than a step is between them, and in whole seconds."""
+    bars = []
+    for low, high in active:
+        if bars and low - bars[-1][1] < step:
+            bars[-1][1] = high
+        else:
+            bars.append([low, high])
+    for bar in bars:
+        low, high = after(bar[0]), after(bar[1])
+        a, b = spans[bisect_right(spans, [low, math.inf]) - 1]  # The stretch of the run that holds it.
+        bar[:] = max(math.floor(low), a), min(math.ceil(high), b)
+    return bars
+
+
+def _curve(at_once, step, spans):
+    """How many agents at once, as the timeline draws it: the most in each step, so that the curve still reaches the peak."""
+    most = {}
+    for (low, working), (high, _) in zip(at_once, at_once[1:]):
+        for n in range(int(low // step), math.ceil(high / step)) if working else ():
+            most[n] = max(working, most.get(n, 0))
+    curve, ends = [], [b for _, b in spans]
+    for n in sorted(most):
+        a, b = spans[bisect_left(ends, n * step)]  # Steps are shorter than the pauses between stretches: none is in two.
+        if not curve or curve[-1][1] != most[n]:
+            curve.append([max(n * step, a), most[n]])
+        if n + 1 not in most:
+            curve.append([min((n + 1) * step, b), 0])
+    return curve
+
+
+def _recorded_note(found):
+    """What recorded hours count and leave out, in fewer words than recorded_words()."""
+    known = "known " if found["agent_hours"] is None else ""  # Where the total is withheld, each figure is a part of it.
+    active, blocks, shell, unclear = (found[k] for k in ("known_agent_hours", "bucketed_agent_hours", "shell_wait_agent_hours", "unclear_agent_hours"))
+    how = "They count answers and the tools they call, each tool for 10 minutes at most, and no time between turns."
+    if found["bucketed_events"]:
+        how += (f" {'All' if blocks == active else hours(blocks)} of these {known}hours are estimates, from the 10-minute blocks of "
+                f"{counted(found['bucketed_events'], 'events')} without times.")
+    apart = ([f"{hours(shell)} {known}h waiting in the shell"] if shell else []) + ([f"{hours(unclear)} {known}h unclear, in slow or unanswered tools"] if unclear else [])
+    return ["Hours come from the times in the logs.", how + (f" Not counted: {'; '.join(apart)}." if apart else "")]
 
 
 class _Report:
-    def __init__(self, loaded, book, zone, zone_name, until, assignment, dispositions, matched, acknowledgments, hidden):
+    def __init__(self, loaded, book, zone, zone_name, until, assignment, dispositions, matched, acknowledgments, hidden, method):
+        self.method = method
         self.loaded, self.quotes, self.zone, self.zone_name = loaded, Quotes(book), zone, zone_name
         self.assignment, self.dispositions, self.matched = assignment, dispositions, matched
         self.acknowledgments, self.hidden = acknowledgments, hidden
@@ -187,17 +290,17 @@ class _Report:
             if at is not None:
                 self.starts[e.provider] = min(at, self.starts.get(e.provider, at))
         near = [e for e in loaded.events if e.time_kind != "point" or e.at is None or longest[0] <= e.at < until]
-        thin = _thin(loaded.events, first[0], until, edges)
-        everything = _Tool(replace(loaded, events=near), replace(loaded, events=thin), None)
-        crossers = []
-        present, self.clients = Counter(), defaultdict(set)
-        for e in everything.thin.events(*longest, crossers)[0] + crossers:
-            present[e.provider] += 1
+        thin = _thin(loaded.events, Selection(first[0], until, activity=method), edges)
+        everything = _Tool(replace(loaded, events=near), replace(loaded, events=thin), None, method)
+        crossers, self.clients = [], defaultdict(set)
+        there = everything.thin.events(*longest, crossers)[0] + crossers
+        present = _worth(there, lambda e: e.provider, everything.thin.selection)
+        for e in there:
             self.clients[e.provider].add(e.client)
         self.providers = sorted(present, key=lambda p: (list(TOOLS).index(p) if p in TOOLS else len(TOOLS), p == "unknown", -present[p]))
         self.tools = [everything]
         if len(self.providers) > 1:
-            self.tools += [_Tool(*(replace(loaded, events=[e for e in events if e.provider == p]) for events in (near, thin)), p)
+            self.tools += [_Tool(*(replace(loaded, events=[e for e in events if e.provider == p]) for events in (near, thin)), p, method)
                            for p in self.providers]
 
     def described_tools(self):
@@ -217,7 +320,10 @@ class _Report:
     def use(self, tool, start, end):
         selection, events, omitted, crossers = tool.window(tool.thin, start, end)
         settled = _settle(self.loaded, selection, events, omitted, tool.thin.tree_issues, self.matched)
-        return _Use(selection, settled.trust, settled.selected, crossers, settled.withheld), settled.overlap
+        outside = [e for e in crossers if e.time_kind == "point" and (e.provider, e.run, e.model) in settled.overlap]
+        if outside:  # Their run is withheld, and they with it.
+            crossers = [e for e in crossers if e.time_kind != "point" or (e.provider, e.run, e.model) not in settled.overlap]
+        return _Use(selection, settled.trust, settled.selected, crossers, settled.withheld + outside), settled.overlap
 
     def days(self, tool):
         """What `series --every day` says, by day and tool, with each day's repositories. A day is a date: one whose
@@ -247,13 +353,13 @@ class _Report:
     def costs(self, summary, use, tool=None):
         """List estimates in their own units; dollars and credits are never added. Usage known to be zero costs
         nothing in any unit, even without a price."""
-        more = use.crossers or use.withheld
+        more = use.totals or use.withheld
         state = "~" if not use.trust else "+" if summary["unpriced_events"] or more else ""
         found = [{"unit": clean(UNITS.get(q["unit"], q["unit"])), "min": float(q["known_min"]), "max": float(q["known_max"]),
                   "s": state} for q in summary["list_estimates"]]
         if not found and summary["unpriced_events"]:
             found = [{"unit": None, "s": "?"}]
-        elif not found and summary["zero_usage_events"] and not more:
+        elif not found and not more and (summary["zero_usage_events"] or tool is None and use.crossers):  # Or a run with answers dated outside only.
             found = [{"unit": "", "min": 0, "max": 0, "s": state}]
         return [{"tool": tool, **c} for c in sorted(found, key=lambda c: (c["unit"] != "USD", c["unit"] or ""))]
 
@@ -264,7 +370,7 @@ class _Report:
             offset = datetime.fromtimestamp(moment, self.zone).utcoffset().total_seconds()
             if not result or result[-1][1] != offset:
                 result.append([moment - start, offset])
-            moment += BUCKET
+            moment += BUCKET - (moment % BUCKET if self.method == "recorded" else 0)  # Blocks start on one; clocks change on one.
         return result
 
     def largest(self, use, overlap, full):
@@ -290,6 +396,13 @@ class _Report:
                 spans.append([low, high])
             else:
                 spans[-1][1] = high
+
+        def after(moment):  # The difference of two recorded times has digits that no log has: they would fill the file.
+            return round(moment - start, 6) if self.method == "recorded" else moment - start
+
+        spans = [[after(a), after(b)] for a, b in spans]
+        # Recorded times can be tens of thousands in a run: the page gets what a timeline can show. Figures come from all of them.
+        step = max(1, math.ceil(sum(b - a for a, b in spans) / DRAWN)) if self.method == "recorded" else None
         steps = Counter()  # Agents that start less those that stop, at each moment something changes.
         for values in intervals.values():
             for low, high in values:
@@ -299,33 +412,40 @@ class _Report:
         for moment in sorted(steps):
             working += steps[moment]
             if steps[moment]:
-                at_once.append([moment - start, working])
+                at_once.append([after(moment), working])
         of_agent = defaultdict(list)
         for e in rows:
             of_agent[e.agent or "aggregate:" + e.run].append(e)
 
-        def most(values):
-            return Counter(values).most_common(1)[0][0]
+        def most(own, key):
+            values = {key(e) for e in own}
+            return values.pop() if len(values) == 1 else _worth(own, key, use.selection).most_common(1)[0][0]
 
         agents = []
         for agent in sorted(of_agent, key=lambda a: (a not in intervals, all(e.parent or not e.agent for e in of_agent[a]),
                                                      intervals.get(a, [(0, 0)])[0])):
             own, active = of_agent[agent], intervals.get(agent, [])
+            if not active and agent not in silent:
+                continue  # It only slept, or gave answers of no length: the page would call its hours unknown.
             seconds = sum(high - low for low, high in active)
-            agents.append({"r": self.roles.of(most(e.role for e in own)), "t": self.providers.index(most(e.provider for e in own)),
+            agents.append({"r": self.roles.of(most(own, attrgetter("role"))),
+                           "t": self.providers.index(most(own, attrgetter("provider"))),
                            "m": [self.models.of(m) for m in sorted({e.model for e in own})],
                            "whole": own[0].agent is None,  # A run's total, with no agent and no times.
                            "h": figure(seconds / 3600, seconds / 3600 if trust and agent not in silent else None,
                                        agent in silent, trust),
-                           "iv": [[low - start, high - start] for low, high in active]})
+                           "iv": _bars(active, after, step, spans) if step else [[after(low), after(high)] for low, high in active]})
+        inside = {e.agent for e in use.rows if e.agent}
+        # Why the rows are not as many as the agents: those with answers dated outside only, and those that never worked.
+        apart = [len({e.agent for e in use.crossers if e.agent in intervals or e.agent in silent} - inside), len(inside - intervals.keys() - silent)]
         names = Counter(self.assignment.of(e) for e in events) if self.assignment is not None else Counter()
         del names[UNLABELED]
-        return {"repos": [self.repos.of(r) for r, _ in Counter(e.repo for e in rows).most_common()],
+        return {"repos": [self.repos.of(r) for r, _ in _worth(rows, lambda e: e.repo, use.selection).most_common()],
                 "labels": [self.labels.of(n) for n, _ in names.most_common()],
                 "at": start, "tz": self.offsets(start, end), "h": use.hours(),
                 "c": use.hours("project_active_hours"), "n": measured["agents"],
-                "peak": max(n for _, n in at_once), "once": at_once, "spans": [[a - start, b - start] for a, b in spans],
-                "agents": agents, "cost": self.costs(measured, use)}
+                "peak": max(n for _, n in at_once), "once": _curve(at_once, step, spans) if step else at_once, "spans": spans,
+                "agents": agents, "cost": self.costs(measured, use), **({"apart": apart} if self.method == "recorded" else {})}
 
     def notes(self, view, nameless):
         """`nameless`: events whose provider the logs do not tell."""
@@ -340,8 +460,10 @@ class _Report:
         if acknowledged:
             lines.append((f"Source issues acknowledged: {count(acknowledged)}; {unknown_usage(coverage, view['selection'])}.",
                           "" if partial else "Released totals use unchanged recorded amounts."))
-        return [list(line) for line in lines] + [
-            ["Hours are estimates.", "They come from the ten-minute blocks in which each agent was active, not from a clock."]]
+        said = ["Hours are estimates.", "They come from the ten-minute blocks in which each agent was active, not from a clock."]
+        if self.method == "recorded":
+            said = _recorded_note(view["summary"]["activity"])
+        return [list(line) for line in lines] + [said]
 
     def change(self, tool, days, now):
         """Against as many days before. One tool whose history starts after they do would read as growth."""
@@ -362,7 +484,7 @@ class _Report:
         summary, trust = report["summary"], use.trust
         known, clock, tools = use.hours(), use.hours("project_active_hours"), self.by_tool(use)
         shown = [(d, repos) for start, d, repos in by_day if start >= since]
-        runs = {e.run for e in use.crossers + use.withheld} - {e.run for e in use.rows}  # Of these the report counts none.
+        runs = {e.run for e in use.totals + use.withheld} - {e.run for e in use.rows}  # Of these the report counts none.
 
         def average(pair):
             return [pair[0] / len(shown) if pair[0] is not None else None, pair[1]]
@@ -372,7 +494,8 @@ class _Report:
 
         repos, keys = grouped(lambda e: e.repo, self.repos)
         for repo, entry in zip(keys, repos["list"]):
-            entry["d"] = [[i, *day[repo]] for i, (_, day) in enumerate(shown) if repo in day]
+            entry["d"] = [[i, *day[repo]] for i, (_, day) in enumerate(shown)
+                          if repo in day and day[repo][0][0] != 0]  # 0 h of recorded times: the page says "no hours".
         largest, without = self.largest(use, overlap, full)
         tokens, known_tokens = summary["tokens"]["input_total"], summary["known_token_subtotals"]["input_total"]
         nameless = 0
@@ -387,7 +510,7 @@ class _Report:
                 "parallel": summary["activity"]["parallelism"], "average": {"h": average(known), "c": average(clock), "t": [average(t) for t in tools]},
                 "t": tools, "change": self.change(tool, days, known), "days": [d for d, _ in shown], "costs": costs,
                 "input": figure(known_tokens, tokens,
-                                summary["events_missing_token_fields"]["input_total"] or use.crossers or use.withheld, trust),
+                                summary["events_missing_token_fields"]["input_total"] or use.totals or use.withheld, trust),
                 "cached": summary["cache_read_fraction"], "repos": repos,
                 "runs": figure(summary["runs"], summary["runs"] if trust and not runs else None, runs, trust),
                 "roles": grouped(lambda e: e.role, self.roles)[0],
@@ -398,9 +521,13 @@ class _Report:
         """The use of a tool in a period, the overlaps withheld from it, its report and its events."""
         use, overlap = self.use(tool, *self.windows[days][0])
         selection, events, omitted, crossers = tool.window(tool.full, *self.windows[days][0])
+        hours = use.activity
+        if self.method == "recorded":  # With what the notes tell. Joined events do not give the number of events without times.
+            blocks = [e for e in events if e.time_kind == "point" and e.agent and not has_times(e) and (e.provider, e.run, e.model) not in overlap]
+            hours = {**recorded_activity(use.rows + use.crossers, use.selection, use.trust), "bucketed_events": len(blocks)}
         return use, overlap, _view(self.loaded, selection, self.quotes, events, omitted, tool.full.tree_issues, crossers=crossers,
                                    acknowledgments=self.acknowledgments, dispositions=self.dispositions, matched=self.matched,
-                                   hours=use.activity), events
+                                   hours=hours), events
 
     def data(self, now, hidden):
         book = self.quotes.book
@@ -409,7 +536,8 @@ class _Report:
         # The longest period first, so names are numbered by their hours in it.
         periods = {n: [self.view(tool, n, days, amounts) for tool, days in zip(self.tools, by_day)]
                    for n in sorted(PERIODS, reverse=True)}
-        return {"zone": self.zone_name, "made": datetime.fromtimestamp(now, self.zone).date().isoformat(),
+        return {**({"activity": self.method} if self.method != "buckets" else {}),  # For document().
+                "zone": self.zone_name, "made": datetime.fromtimestamp(now, self.zone).date().isoformat(),
                 "until": self.last_day.isoformat(), "hidden": hidden, "tools": self.described_tools(),
                 "prices": {"any": bool(book.get("models")), "as_of": book.get("as_of") if isinstance(book.get("as_of"), str) else None},
                 "periods": [{"n": n, "since": datetime.fromtimestamp(self.windows[n][0][0], self.zone).date().isoformat(),
@@ -445,7 +573,7 @@ def default_until(events, zone, now):
     return midnight(last + timedelta(days=1), zone)
 
 
-def figures(store, until=None, tz=None, prices=None, labels=None, acknowledgments=None, hide_names=False, now=None) -> dict:
+def figures(store, until=None, tz=None, prices=None, labels=None, acknowledgments=None, hide_names=False, now=None, method="buckets") -> dict:
     """Everything the page shows, read once and in one snapshot."""
     zone, now = parse_zone(tz), time.time() if now is None else now
     with store.read_snapshot():
@@ -455,4 +583,4 @@ def figures(store, until=None, tz=None, prices=None, labels=None, acknowledgment
         assignment = labels.assign(loaded.events) if labels is not None else None
         until = default_until(loaded.events, zone, now) if until is None else until
         return _Report(loaded, book, zone, tz or "UTC", until, assignment, dispositions, matched,
-                       acknowledgments, hide_names).data(now, hide_names)
+                       acknowledgments, hide_names, method).data(now, hide_names)

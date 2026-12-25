@@ -647,6 +647,8 @@ def main(argv: list[str] | None = None) -> int:
     page.add_argument("--prices", help="Revalue with another dated price book: a file, in-force, or the name of a shipped book")
     page.add_argument("--labels", type=Path, help="Per-user task labels file; its names become the titles of the runs")
     page.add_argument("--acknowledgments", type=Path, help="Explicit source-issue acknowledgments file")
+    page.add_argument("--activity", choices=("buckets", "recorded"), default="buckets",
+                      help="How agent-hours are counted: 10-minute blocks (default) or the recorded times of each answer and its tools")
     page.add_argument("--hide-names", action="store_true", help="Leave the names of repositories, tasks, custom roles and private providers out of the file; model names stay")
     quota.options(commands.add_parser("quota", help="How much of each limit is used, and at what pace"), DB_HELP)
     commands.add_parser("note-quota", help="Record how much of a provider's limit is used, typed or from Claude Code's status line")
@@ -713,7 +715,7 @@ def main(argv: list[str] | None = None) -> int:
                 acknowledgments = parse_acknowledgments(raw)
             if args.command == "html":
                 data = figures(store, timestamp(args.until) if args.until else None, args.tz, prices,
-                               read_labels(args.labels) if args.labels else None, acknowledgments, args.hide_names)
+                               read_labels(args.labels) if args.labels else None, acknowledgments, args.hide_names, method=args.activity)
                 write(args.output, document(data))
                 name_database(default_db)
                 statuses = "; ".join(f"{p['n']} days: {p['views'][0]['status']}" for p in data["periods"])

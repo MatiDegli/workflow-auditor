@@ -165,9 +165,9 @@ class ContentTests(PageCase):
 class WordsTests(unittest.TestCase):
     """The words of a figure, by the page's own functions."""
 
-    def say(self, *expressions):
+    def say(self, *expressions, method='buckets'):
         words = (PAGE / 'page.js').read_text(encoding='utf-8').partition('/* ---- words ---- */')[2].partition('/* ---- names ---- */')[0]
-        code = f'const view = {{ status: "ready" }};{words}\nconsole.log(JSON.stringify([{",".join(expressions)}]));'
+        code = f'const view = {{ status: "ready" }}, DATA = {{ activity: "{method}" }};{words}\nconsole.log(JSON.stringify([{",".join(expressions)}]));'
         done = subprocess.run(['node', '-e', code], capture_output=True, text=True, encoding='utf-8', check=True)
         return [x.replace('\u2009', ' ') if isinstance(x, str) else x for x in json.loads(done.stdout)]
 
@@ -200,6 +200,28 @@ class WordsTests(unittest.TestCase):
         self.assertEqual(said, ['No activity in 7 days.', 'No known activity in 7 days.', 'Hours unknown for these 7 days.', '2.0 agent-hours in 7 days.',
                                 'No runs in these dates.', 'No known runs in these dates.',
                                 'No run in these dates has known hours, so none can be drawn.', 'No price', '0'])
+
+    def test_the_words_of_recorded_hours(self):
+        """Fault: a page of recorded hours speaks of blocks, or calls hours unknown that are known to be 0."""
+        asked = ('meanwhile', 'opening([0, "~"], "7 days").join("")', 'compared({why: "none"}, 2, "D").trim()', 'noRuns([2, ""], 0)',
+                 'noRuns([2, ""], 1)', 'noRuns([2, "~"], 0)', 'noRuns([0, ""], 0)')
+        self.assertEqual(self.say(*asked, method='recorded'),
+                         ['at the same time', 'No known active time in 7 days.', 'No active time was recorded in D.',
+                          'No run in these dates has active time, so none can be drawn.', *['No run in these dates has known active time, so none can be drawn.'] * 2,
+                          'No runs in these dates.'])
+        self.assertEqual(self.say('meanwhile'), ['within the same ten minutes'])
+
+    def test_a_moment_of_the_timeline_is_its_ten_minutes(self):
+        """Fault: "0 agents working" while one works: in a block that --until cuts, or in an answer that ends before the middle."""
+        cut, short = '[[0, 1], [600, 2], [786, 0]]', '[[0, 1], [90, 0], [700, 1], [790, 3], [800, 0]]'
+        asked = [f'atWork({once}, {low}, {low + 600})' for once in (cut, short) for low in (0, 600, 1200)]
+        self.assertEqual(self.say(*asked), ['1 agent working', '2 agents working', '0 agents working', '1 agent working', '3 agents working', '0 agents working'])
+        self.assertEqual(self.say(*asked[3:], method='recorded'), ['up to 1 agent', 'up to 3 agents', '0 agents working'])
+        self.assertEqual(self.say(*(f'during([[0, 90], [600, 786]], {low}, {low + 600})' for low in (0, 600, 1200))), [True, True, False])
+
+    def test_why_agents_are_not_as_many_as_rows(self):
+        self.assertEqual(self.say('agentsLabel()', 'agentsLabel([0, 0])', 'agentsLabel([1, 0])', 'agentsLabel([2, 3])'),
+                         ['Agents', 'Agents', 'Agents, without 1 dated outside', 'Agents, without 2 dated outside, 3 never active'])
 
 
 class CommandTests(PageCase):

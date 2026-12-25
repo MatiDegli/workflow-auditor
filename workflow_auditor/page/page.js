@@ -33,6 +33,8 @@ const quiet = i => slight.has(i) && !single();
 
 /* ---- words ---- */
 
+const recorded = DATA.activity === "recorded";  // Hours from the times in the logs, and not from ten-minute blocks.
+const meanwhile = recorded ? "at the same time" : "within the same ten minutes";
 const down = (v, digits) => Math.floor(v * 10 ** digits + 1e-6) / 10 ** digits;
 const number = (v, state) => {  // With a state the figure is not the total: it is rounded down, never above what is known.
   const near = state ? down(v, v < 10 ? 1 : 0) : v;
@@ -77,11 +79,20 @@ const cost = ({ unit, min, max, s }) => {
 /* "No activity" is only for dates known to be empty. */
 const opening = ([v, state], length) => state === "?" ? [`Hours unknown for these ${length}.`]
   : v ? [`${worded([v, state]).replace(/^./, c => c.toUpperCase())} `, "agent-hours", ` in ${length}. `]
-    : [`No ${state ? "known " : ""}activity in ${length}.`];
-const noRuns = ([n, state]) => n || state === "?" ? "No run in these dates has known hours, so none can be drawn." : `No ${state ? "known " : ""}runs in these dates.`;
+    : [`No ${state ? "known " : ""}${recorded ? "active time" : "activity"} in ${length}.`];
+const noRuns = ([n, state], unknown) => n || state === "?"  // By recorded times, the hours of a run can be known to be 0.
+  ? `No run in these dates has ${recorded ? `${state || unknown ? "known " : ""}active time` : "known hours"}, so none can be drawn.` : `No ${state ? "known " : ""}runs in these dates.`;
+const atWork = (once, from, to) => {  // The most agents at once in a slot of the timeline.
+  const most = Math.max(0, ...once.filter(([x], i) => x < to && (i + 1 < once.length ? once[i + 1][0] : x) > from).map(([, n]) => n));
+  const agents = plural(most, "agent", "agents");
+  return recorded && most ? `up to ${agents}` : `${agents} working`;  // No longer than the other: a phone has no more room.
+};
+const during = (bars, from, to) => bars.some(([a, b]) => a < to && b > from);
+const agentsLabel = ([outside, idle] = [0, 0]) =>  // Why the timeline has more rows than agents are counted, or fewer.
+  ["Agents", outside && `without ${outside} dated outside`, idle && `${idle} never active`].filter(Boolean).join(", ");
 const compared = ({ why, percent: change }, v, days) => {
   const rounded = Math.round(change);
-  return why === "none" ? (v ? ` No activity was recorded in ${days}.` : "")
+  return why === "none" ? (v ? ` No ${recorded ? "active time" : "activity"} was recorded in ${days}.` : "")
     : why === "unknown" ? ` There is no comparison with ${days}, because one of the two totals is not known.`
       : why === "start" ? ` There is no comparison with ${days}, because the history of a tool starts after they do.`
         : rounded ? ` That is ${Math.abs(rounded).toLocaleString("en-US")}% ${rounded > 0 ? "more" : "less"} than was recorded in ${days}.`
@@ -266,7 +277,6 @@ const drawTimeline = run => {
   const stretch = x => { const i = run.spans.findIndex(([, b]) => x <= b); return i < 0 ? run.spans.length - 1 : i; };
   const position = x => { const i = stretch(x); return starts[i] + Math.max(0, x - run.spans[i][0]) * scale; };
   const between = (node, a, b) => { node.style.left = `${position(a)}%`; node.style.width = `${position(b) - position(a)}%`; return node; };
-  const working = x => { let n = 0; for (const [from, agents] of run.once) { if (from > x) break; n = agents; } return n; };
 
   let path = "", before = 0;  // One outline for each time somebody works; nothing is drawn over a pause.
   for (const [x, n] of run.once) {
@@ -355,7 +365,7 @@ const drawTimeline = run => {
 
   const slots = run.spans.flatMap(([a, b]) => Array.from({ length: Math.ceil((b - a) / SLOT) }, (_, i) => a + i * SLOT));
   const middle = i => Math.min(slots[i] + SLOT / 2, last);
-  const text = i => `${mark(slots[i])}, ${plural(working(middle(i)), "agent", "agents")} working`;
+  const text = i => `${mark(slots[i])}, ${atWork(run.once, slots[i], slots[i] + SLOT)}`;
   let at = null;
   slider.setAttribute("aria-valuemin", 0);
   slider.setAttribute("aria-valuemax", slots.length - 1);
@@ -364,7 +374,7 @@ const drawTimeline = run => {
   moveCursor = i => {
     at = i;
     cursor.classList.toggle("on", i != null);
-    rows.forEach((row, j) => row.classList.toggle("off", i != null && !agents[j].iv.some(([a, b]) => middle(i) >= a && middle(i) < b)));
+    rows.forEach((row, j) => row.classList.toggle("off", i != null && !during(agents[j].iv, slots[i], slots[i] + SLOT)));
     if (i == null) return;
     const left = position(middle(i));
     line.style.left = bubble.style.left = `${left}%`;
@@ -428,7 +438,7 @@ const drawRuns = () => {
   $("runs-none").hidden = !!runs.length;
   if (!runs.length) {
     ["runs", "run-title", "run-when", "run-facts", "timeline", "agent-table", "run-notes"].forEach(id => put(id));  // No name stays behind.
-    $("runs-none").textContent = noRuns(view.runs);
+    $("runs-none").textContent = noRuns(view.runs, view.runs_without_hours);
     return;
   }
   chosen.run = Math.min(chosen.run, runs.length - 1);
@@ -457,7 +467,7 @@ const drawRuns = () => {
     sameDay ? `${date(dayOf(run, 0), LONG)}, ${clock(run, 0)} to ${clock(run, last)}`
       : `${date(dayOf(run, 0), LONG)}, ${clock(run, 0)} to ${date(dayOf(run, last), LONG)}, ${clock(run, last)}`);
   put("run-facts", ...[[stated("On the clock", run.c[1]), duration(run.c).replace("≥\u2009", "")],
-    [stated("Agent-hours", run.h[1]), number(...run.h)], ["Agents", `${run.n.toLocaleString("en-US")}${run.peak > 1 ? `, up to ${run.peak} at once` : ""}`],
+    [stated("Agent-hours", run.h[1]), number(...run.h)], [agentsLabel(run.apart), `${run.n.toLocaleString("en-US")}${run.peak > 1 ? `, up to ${run.peak} at once` : ""}`],
     [stated("List price", run.cost[0]?.s), run.cost.map(cost).join(" and ") || "Unknown"]].map(definition));
   drawTimeline(run);
 };
@@ -494,7 +504,7 @@ const drawRepos = () => {
     row.append(named("span", "n", text), mini, el("span", "v", percent(group.s)), el("span", group.h[1] === "?" ? "v unknown" : "v", short(group.h, " h")));
     return row;
   }), ...(groups.length ? [] : [el("p", "none", "Nothing in these dates.")]),
-  ...extras("repos", groups, "repositories", view.repos.over && "An agent that worked in two repositories within the same ten minutes counts in both, so these add up to more than the total."));
+  ...extras("repos", groups, "repositories", view.repos.over && `An agent that worked in two repositories ${meanwhile} counts in both, so these add up to more than the total.`));
 };
 const walk = (node, label, n, first, text, show) => {  // The arrow keys show in a small chart what the pointer shows.
   let at = null;
@@ -617,8 +627,8 @@ const render = () => {
   drawFacts();
   drawRuns();
   drawRepos();
-  drawBars("roles", "kinds", "An agent that did two kinds of work within the same ten minutes counts in both, so these add up to more than the total.");
-  drawBars("models", "models", "An agent that used two models within the same ten minutes counts in both, so these add up to more than the total.");
+  drawBars("roles", "kinds", `An agent that did two kinds of work ${meanwhile} counts in both, so these add up to more than the total.`);
+  drawBars("models", "models", `An agent that used two models ${meanwhile} counts in both, so these add up to more than the total.`);
   const rows = id => Math.min(FIRST, view[id].list.length);
   $("two").classList.toggle("apart", Math.abs(rows("roles") - rows("models")) > 2);  // Side by side, one would be half empty.
   drawNotes();

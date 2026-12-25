@@ -9,7 +9,7 @@ import unittest
 
 from workflow_auditor.labels import Label, Labels, Rule
 from workflow_auditor.model import Event, Tokens
-from workflow_auditor.query import Selection, report, run_ranking, series
+from workflow_auditor.query import Selection, activity, reaches, report, run_ranking, series
 from workflow_auditor.status_words import CODES
 from workflow_auditor.store import Store
 from workflow_auditor.visual import figures
@@ -59,6 +59,8 @@ def history(providers=('anthropic', 'openai', 'z.ai'), days=58, seed=5):
 
 
 class FiguresCase(unittest.TestCase):
+    method = 'buckets'
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -72,7 +74,7 @@ class FiguresCase(unittest.TestCase):
         self.providers, self.events = {e.provider for e in events}, events
 
     def figures(self, **kw):
-        return figures(self.store, **{'now': NOW, **kw})
+        return figures(self.store, **{'now': NOW, 'method': self.method, **kw})
 
     def same(self, pair, expected, what):
         self.assertEqual(pair[1], expected[1], what)
@@ -93,8 +95,9 @@ class FiguresCase(unittest.TestCase):
         return [measured['known_' + name], '+' if trust else '~']
 
     def omitted(self, since, until, provider=None):
-        """The use a report leaves out of its groups: totals that cross a date, and runs told in two ways."""
-        inside, crossing, kinds = [], [], {}
+        """The use a report leaves out of its groups: totals that cross a date, and runs told in two ways, with
+        what their answers dated outside worked inside."""
+        inside, crossing, outside, kinds = [], [], [], {}
         for e in self.events:
             low, high = (e.at, e.at) if e.time_kind == 'point' else (e.start, e.end)
             if provider not in (None, e.provider):
@@ -104,7 +107,16 @@ class FiguresCase(unittest.TestCase):
                 kinds.setdefault((e.provider, e.run, e.model), set()).add(e.time_kind)
             elif e.time_kind != 'point' and high > since and low < until:
                 crossing.append(e)
-        return crossing + [e for e in inside if len(kinds[e.provider, e.run, e.model]) > 1]
+            elif reaches(e, Selection(since, until, activity=self.method)):
+                outside.append(e)
+        return crossing + [e for e in inside + outside if len(kinds.get((e.provider, e.run, e.model), ())) > 1]
+
+    @staticmethod
+    def alone(out, since, until, method, trust):
+        """The hours of a group that report does not list, since it has only totals that cross a date: it counts
+        their own times, if they have any, in its summary only."""
+        crossing = [e for e in out if e.time_kind != 'point' and (e.start < since or e.end > until)]
+        return activity(crossing, Selection(since, until, activity=method), trust) if crossing else None
 
     def compare(self, **kw):
         """Every view of the page against report, series and runs, for each period and tool."""
@@ -126,21 +138,23 @@ class FiguresCase(unittest.TestCase):
 
     def compare_view(self, view, provider, providers, names, since, until, n, tz):
         def selection(since=since, until=until, provider=provider, **kw):
-            return Selection(since=since.timestamp(), until=until.timestamp(), providers=(provider,) if provider else (), **kw)
+            return Selection(since=since.timestamp(), until=until.timestamp(), providers=(provider,) if provider else (), activity=self.method, **kw)
 
         whole = report(self.store, selection(group_by=('provider',)))
         summary, trust = whole['summary'], whole['status'] != 'partial'
-        out = self.omitted(since.timestamp(), until.timestamp(), provider)
+        dates = since.timestamp(), until.timestamp(), self.method
+        out = self.omitted(*dates[:2], provider)
         self.assertEqual((view['status'], view['events']), (whole['status'], summary['events']))
         self.assertEqual(view['runs'][0], summary['runs'] or (None if out else 0))
         self.same(view['h'], self.expected(summary['activity'], trust, more=out), 'agent-hours')
         self.same(view['c'], self.expected(summary['activity'], trust, 'project_active_hours', out), 'on the clock')
-        self.assertEqual(view['parallel'], summary['activity']['parallelism'])
+        self.assertAlmostEqual(view['parallel'], summary['activity']['parallelism'])
         self.same(view['average']['h'], [view['h'][0] / n if view['h'][0] is not None else None, view['h'][1]], 'average')
         by_provider = {g['group']['provider']: g for g in whole['groups']}
         for i, p in enumerate(providers):
-            measured = by_provider[p]['activity'] if p in by_provider else None
-            self.same(view['t'][i], self.expected(measured, trust, more=[e for e in out if e.provider == p]), ('hours of', p))
+            more = [e for e in out if e.provider == p]
+            measured = by_provider[p]['activity'] if p in by_provider else self.alone(more, *dates, trust)
+            self.same(view['t'][i], self.expected(measured, trust, more=more), ('hours of', p))
         tokens = summary['tokens']['input_total']
         self.assertEqual(view['input'][0], (summary['known_token_subtotals']['input_total'] or None) if tokens is None else tokens)
         self.assertEqual(view['cached'], summary['cache_read_fraction'])
@@ -161,7 +175,9 @@ class FiguresCase(unittest.TestCase):
             self.assertEqual({names[kind][g['i']] for g in view[kind]['list']}, set(groups) | left)
             for g in view[kind]['list']:
                 name = names[kind][g['i']]
-                self.same(g['h'], self.expected(groups[name]['activity'] if name in groups else None, trust, more=name in left), (kind, g))
+                more = [e for e in out if getattr(e, dimension) == name]
+                measured = groups[name]['activity'] if name in groups else self.alone(more, *dates, trust)
+                self.same(g['h'], self.expected(measured, trust, more=more), (kind, g))
                 self.assertEqual(g['s'], g['h'][0] / view['h'][0] if g['h'][0] is not None and view['h'][0] else None)
             added = sum(g['h'][0] or 0 for g in view[kind]['list'])
             self.assertEqual(view[kind]['over'], added > (view['h'][0] or 0) + 1e-9)
@@ -175,9 +191,11 @@ class FiguresCase(unittest.TestCase):
             self.same(day['h'], self.expected(p['summary']['activity'], ok, more=out), ('day', day['d']))
             self.same(day['c'], self.expected(p['summary']['activity'], ok, 'project_active_hours', out), ('day clock', day['d']))
             known = {(g['group']['repo'], g['group']['provider']): g['activity'] for g in p['groups']}
+            for key in {(e.repo, e.provider) for e in out} - set(known):
+                known[key] = self.alone([e for e in out if (e.repo, e.provider) == key], start, end, self.method, ok)
             left = {(e.repo, e.provider) for e in out}
             shown = {names['repos'][repo['i']]: parts for repo in view['repos']['list'] for at, _, parts in repo['d'] if at == i}
-            self.assertEqual(set(shown), {repo for repo, _ in set(known) | left})
+            self.assertEqual(set(shown), {repo for (repo, tool), a in known.items() if self.expected(a, ok, more=(repo, tool) in left)[0] != 0})
             for repo, parts in shown.items():
                 for part, tool in zip(parts, providers):
                     self.same(part, self.expected(known.get((repo, tool)), ok, more=(repo, tool) in left), ('day of', repo, tool))
@@ -192,7 +210,7 @@ class FiguresCase(unittest.TestCase):
         late = any((since - back).timestamp() + DAY <= at < until.timestamp() for at in first.values())
         self.assertEqual(view['change']['why'], 'none' if was == [0, ''] else 'unknown' if view['h'][1] or was[1] else 'start' if late else '')
         if not view['change']['why']:
-            self.assertAlmostEqual(view['change']['percent'], (view['h'][0] / was[0] - 1) * 100)
+            self.same([view['change']['percent'], ''], [(view['h'][0] / was[0] - 1) * 100, ''], 'the change')
         else:
             self.assertIsNone(view['change'].get('percent'))
         self.compare_runs(view, selection, trust)
@@ -210,12 +228,15 @@ class FiguresCase(unittest.TestCase):
             self.assertIn(round(run['c'][0], 6), [round(x['activity']['known_project_active_hours'], 6) for x in twins])
             self.assertIn(sorted((c['min'], c['max']) for c in run['cost'] if c['unit']),
                           [sorted((float(q['known_min']), float(q['known_max'])) for q in x['list_estimates']) for x in twins])
-            # The drawing is the figure: the intervals and the steps both add up to the agent-hours.
-            drawn = sum(b - a for agent in run['agents'] for a, b in agent['iv'])
-            self.assertAlmostEqual(drawn / HOUR, run['h'][0])
-            steps = run['once'] + [[run['spans'][-1][1], 0]]
-            self.assertAlmostEqual(sum(n * (b - a) for (a, n), (b, _) in zip(steps, steps[1:])) / HOUR, run['h'][0])
-            self.assertEqual(run['peak'], max(n for _, n in run['once']))
+            self.check_drawing(run)
+
+    def check_drawing(self, run):
+        """The drawing is the figure: the intervals and the steps both add up to the agent-hours."""
+        drawn = sum(b - a for agent in run['agents'] for a, b in agent['iv'])
+        self.assertAlmostEqual(drawn / HOUR, run['h'][0])
+        steps = run['once'] + [[run['spans'][-1][1], 0]]
+        self.assertAlmostEqual(sum(n * (b - a) for (a, n), (b, _) in zip(steps, steps[1:])) / HOUR, run['h'][0])
+        self.assertEqual(run['peak'], max(n for _, n in run['once']))
 
 
 class SameFiguresTests(FiguresCase):

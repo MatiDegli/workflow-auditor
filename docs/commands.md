@@ -125,7 +125,8 @@ python3 audit.py report --db data/my-workflow.sqlite --repo my-project --activit
 ```
 
 What `--activity recorded` counts and leaves out:
-[Hours from recorded times](accounting.md#hours-from-recorded-times). `html` always uses the blocks.
+[Hours from recorded times](accounting.md#hours-from-recorded-times). `html --activity recorded` makes the page
+with the same hours.
 
 Filters of different kinds combine with AND. `--agent` takes a full ID or a `:`-separated suffix;
 use the full ID to avoid matching several instances. `--descendants` walks the **known**
@@ -156,6 +157,11 @@ make no request. The dates end with the last day that has data, or at `--until`;
 the days. Its figures are those of `report`, `series` and `runs` for the same dates; where a figure is
 incomplete, the page says "at least", rounded down, or "unknown". When the totals are withheld, the headline
 and each panel say that they show the known part. The last section says why.
+
+Hours are counted in 10-minute blocks, or with `--activity recorded` from the times in the logs. Compare the
+page only with a `report`, `series` or `runs` that has the same `--activity`. The last section says how the hours
+were counted and, for recorded times, what they leave out. The timeline of a run then draws them in about 2,000
+steps: its curve shows the most agents at once in each step. The printed hours come from the full times.
 
 The file holds the names of repositories, custom roles, providers and, with `--labels`, tasks. The switch on
 the page hides those of repositories, roles and tasks, and only on the screen. To share a report, make it with

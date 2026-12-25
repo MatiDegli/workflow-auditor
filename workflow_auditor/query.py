@@ -170,19 +170,22 @@ def agent_intervals(events: list[Event], selection: Selection) -> tuple[dict[str
     """The merged activity intervals of each agent, clipped to the selection, and who has no activity evidence."""
     intervals: dict[str, list[tuple[float, float]]] = defaultdict(list)
     missing: set[str] = set()
+    method, size = selection.activity, selection.bucket_seconds
+    since, until = (-math.inf if selection.since is None else selection.since), (math.inf if selection.until is None else selection.until)
     for e in events:
-        interval = None
-        if e.agent and selection.activity == "observed" and e.activity_basis == "own" and e.activity_start is not None:
-            interval = (e.activity_start, e.activity_end)
-        elif e.agent and selection.activity == "buckets" and e.time_kind == "point" and e.at is not None:
-            start = math.floor(e.at / selection.bucket_seconds) * selection.bucket_seconds
-            interval = (start, start + selection.bucket_seconds)
-        if interval is None:
+        if method == "recorded" and has_times(e) or (
+                method == "observed" and e.agent and e.activity_basis == "own" and e.activity_start is not None):
+            start, end = e.activity_start, e.activity_end
+        elif method != "observed" and e.agent and e.time_kind == "point" and e.at is not None:
+            start = math.floor(e.at / size) * size
+            end = start + size
+        else:
             missing.add(e.agent or "aggregate:" + e.run)
             continue
-        start, end = interval
-        start = max(start, selection.since) if selection.since is not None else start
-        end = min(end, selection.until) if selection.until is not None else end
+        if start < since:
+            start = since
+        if end > until:
+            end = until
         if end > start:
             intervals[e.agent].append((start, end))
     return {a: merge_intervals(values) for a, values in intervals.items()}, missing
@@ -208,7 +211,7 @@ def recorded_activity(events: list[Event], selection: Selection, trustworthy: bo
         for spans, end in zip(timed[e.agent], (e.activity_end, e.shell_until, e.unclear_until)):
             if end is not None:
                 spans.append((start, min(end, until)))  # merge_intervals() drops those that end before they start.
-    blocks, missing = agent_intervals(without, replace(selection, activity="buckets"))
+    blocks, missing = agent_intervals(without, selection)
     seconds, everyone, working = [0, 0, 0, 0], [], 0
     for agent in timed.keys() | blocks.keys():
         active, shell, unclear = timed[agent] if agent in timed else ([], [], [])
@@ -238,15 +241,20 @@ def recorded_activity(events: list[Event], selection: Selection, trustworthy: bo
 def activity(events: list[Event], selection: Selection, trustworthy: bool = True) -> dict:
     if selection.activity == "recorded":
         return recorded_activity(events, selection, trustworthy)
+    return {"method": "occupied_request_buckets_v1" if selection.activity == "buckets" else "observed_own_intervals_v1",
+            "bucket_seconds": selection.bucket_seconds if selection.activity == "buckets" else None,
+            "estimated": selection.activity == "buckets", **active_hours(events, selection, trustworthy)}
+
+
+def active_hours(events: list[Event], selection: Selection, trustworthy: bool) -> dict:
+    """The agent-hours by any method. For the recorded one, recorded_activity() also tells their parts and what they leave out."""
     # Totals need every event's activity and a trustworthy selection; known subtotals always show.
     merged, missing = agent_intervals(events, selection)
     seconds = {a: sum(end - start for start, end in values) for a, values in merged.items()}
     agent_hours = sum(seconds.values()) / 3600
     project = sum(b - a for a, b in merge_intervals([i for values in merged.values() for i in values])) / 3600
     complete = trustworthy and not missing
-    return {"method": "occupied_request_buckets_v1" if selection.activity == "buckets" else "observed_own_intervals_v1",
-            "bucket_seconds": selection.bucket_seconds if selection.activity == "buckets" else None,
-            "estimated": selection.activity == "buckets", "known_agent_hours": agent_hours,
+    return {"known_agent_hours": agent_hours,
             "agent_hours": agent_hours if complete else None,
             "project_active_hours": project if complete else None,
             "known_project_active_hours": project, "agents_with_activity": len(merged),
