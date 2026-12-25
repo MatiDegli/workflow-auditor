@@ -8,6 +8,7 @@ from itertools import accumulate
 from typing import NamedTuple
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import bisect
+import json
 import math
 import re
 
@@ -444,9 +445,56 @@ def _report(store: Store, selection: Selection, price_book: dict | None = None,
     assignment = selection.labels.assign(loaded.events) if selection.labels is not None else None
     crossers = []
     selected, omitted, tree_issues = select(loaded.events, selection, assignment, crossers=crossers, rest=loaded.rest)
-    return _view(loaded, selection, quotes, selected, omitted, tree_issues,
-                 revalued=price_book is not None, assignment=assignment, crossers=crossers,
-                 acknowledgments=acknowledgments, dispositions=dispositions, matched=matched)
+    result = _view(loaded, selection, quotes, selected, omitted, tree_issues,
+                   revalued=price_book is not None, assignment=assignment, crossers=crossers,
+                   acknowledgments=acknowledgments, dispositions=dispositions, matched=matched)
+    overlaps = {tuple(x) for x in result["coverage"]["aggregate_detail_overlaps"]}
+    counted = [*selected, *(e for e in crossers if e.time_kind == "point")]
+    if overlaps:
+        counted = [e for e in counted if (e.provider, e.run, e.model) not in overlaps]
+    folders = folder_cases(store, loaded.sources, counted, "repo" in selection.group_by or bool(selection.repos))
+    if folders:
+        result["coverage"]["folders"] = folders
+    return result
+
+
+def folder_cases(store: Store, sources: list[dict], events: list[Event], named: bool) -> dict:
+    """The log files that hold some of these events, the report's, and whose folder does not confirm their repository, by what
+    the last ingest stored: no folder is looked at. `gone`, `other` and `guessed` are of Folders.marks(); `unattributed`,
+    a folder without any repository so far. Repositories are named only when `named`: when the report shows them anyway."""
+    counted = {(e.repo, e.run, e.agent) for e in events}
+    held: dict[str, dict[int, tuple[str, str]]] = defaultdict(dict)  # By file, its scopes that can hold one of them.
+    for source_id, n, data in store.db.execute("SELECT source_id,n,data FROM scopes WHERE json_extract(data,'$.run') IN "
+                                               "(SELECT value FROM json_each(?))", (json.dumps(list({run for _, run, _ in counted})),)):
+        scope = json.loads(data)
+        if (scope["repo"], scope["run"], scope["agent"]) in counted:
+            held[source_id][n] = scope["repo"], f":{scope['run']}"
+    keys = {e.key for e in events}
+    cases: dict[str, dict[str, set[str]]] = defaultdict(lambda: defaultdict(set))  # Paths: two registrations can hold one file.
+    for s in sources:
+        if s["id"] not in held or s["status"] != "imported" or not s.get("primary", True):
+            continue
+        try:
+            found = {(kind, repo) for kind in ("gone", "other", "guessed") for repo in s.get("folders", {}).get(kind, ())}
+            found.update(("unattributed", "unattributed") for pair in s.get("receipt", {}).get("attribution", ())
+                         if pair["inputs"]["cwd"] and pair["result"]["repo"] == "unattributed")
+        except (TypeError, KeyError, AttributeError):  # A damaged row has nothing to say here.
+            continue
+        scopes, wanted = held[s["id"]], {repo for _, repo in found}
+        missing = {repo for repo, _ in scopes.values()} & wanted
+        # Another file of the same run can hold the events: a session that was continued in a second log.
+        for key, n in store.db.execute("SELECT event_key,scope FROM observations WHERE source_id=?", (s["id"],)) if missing else ():
+            repo, run = scopes.get(n, (None, None))
+            if repo in missing and (key in keys or key.removesuffix(run) in keys):  # Stored under "key" or "key:run".
+                missing.discard(repo)
+                for kind in (kind for kind, name in found if name == repo):
+                    cases[kind][repo].add(s["path"])
+                if not missing:
+                    break
+    return {kind: {"files": len(set().union(*repos.values())),
+                   **({"repos": {repo: len(repos[repo]) for repo in sorted(repos, key=lambda r: (-len(repos[r]), r))}}
+                      if named and kind != "unattributed" else {})}
+            for kind, repos in sorted(cases.items())}
 
 
 @dataclass(frozen=True)

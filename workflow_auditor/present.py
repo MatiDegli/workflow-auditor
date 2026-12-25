@@ -8,7 +8,7 @@ import unicodedata
 
 from .model import issue_touches
 from .query import RECORDED_NOTE
-from .status_words import explain, series_status
+from .status_words import SHOWN, explain, series_status
 
 CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u200e\u200f\u061c\u2028\u2029\u202a-\u202e\u2066-\u2069]")
 UNITS = {"USD_list": "USD", "OpenAI_credits_list_estimate": "credits"}
@@ -238,6 +238,25 @@ def recorded_words(activities, rows=(), show=hours):
     return lines + (["Not in the agent-hours: " + "; ".join(apart) + "."] if apart else [])
 
 
+# coverage.folders, in the order shown. `gone` is only in the JSON: a folder deleted after its work is the normal case and asks nothing.
+FOLDER_WORDS = {
+    "other": "Folder that now belongs to another repository: {}, kept under the first one",
+    "guessed": "No repository found in the folder when its log was read: {}, named by a guess from what the logs say",
+    "unattributed": "No known Git repository: {}, under unattributed; nothing to do, unless you want to name them (repo_aliases in sources.json)"}
+ALIAS_NOTE = "If a name is wrong, add an alias for the working folder (cwd in the log), not for that repository: repo_aliases in sources.json."
+
+
+def folder_words(cov, show):
+    """What the folders of the logs do not confirm, a line for each case and one for what to do; `show` writes a repository."""
+    cases, lines = cov.get("folders", {}), []
+    for kind in (kind for kind in FOLDER_WORDS if kind in cases):
+        repos = cases[kind].get("repos", {})
+        named = ", ".join(f"{show(repo)} ({count(n)})" for repo, n in list(repos.items())[:SHOWN])
+        named += f" and {len(repos) - SHOWN} more" if len(repos) > SHOWN else ""
+        lines.append(FOLDER_WORDS[kind].format(counted(cases[kind]["files"], "log files")) + (f": {named}." if named else "."))
+    return lines + ([ALIAS_NOTE] if cases.keys() & {"other", "guessed"} else [])
+
+
 def report_footer(result, block):
     s, cov = result["summary"], result["coverage"]
     act = s["activity"]
@@ -252,6 +271,9 @@ def report_footer(result, block):
     issues_block(cov, block, [(s["unpriced_events"], "unpriced events (tokens kept)"), (len(act["agents_or_aggregates_missing_activity"]), "agents or aggregates without activity evidence")])
     notes = [(s["zero_usage_events"], "zero-usage events priced at 0"), (cov["copied_responses_reattributed"], "copied responses reattributed")]
     block("Notes", "; ".join(counted(n, word) for n, word in notes if n))
+    names = short_names({g["group"]["repo"] for g in result["groups"] if "repo" in g["group"]} | set(result["selection"]["repos"]))
+    for n, line in enumerate(folder_words(cov, lambda repo: names.get(repo, repo))):
+        block("" if n else "Folders", line)
     labels = cov.get("labels")
     if labels:
         block("Notes", f"Labels: {counted(labels['unlabeled_events'], 'unlabeled events')}; {count(labels['overlapping_events'])} matched more than one label")

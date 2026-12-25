@@ -19,7 +19,7 @@ from .acknowledgments import parse_acknowledgments
 from .labels import read_labels
 from .model import timestamp
 from .overview import may_hold_logs, missing_line, not_read, not_registered, one_at_a_time, say, started_as, week
-from .present import (acknowledged_count, clean, period_rows, recorded_words, text_compare, text_report, text_series, unknown_usage,
+from .present import (acknowledged_count, clean, folder_words, period_rows, recorded_words, text_compare, text_report, text_series, unknown_usage,
                       zstd_note)
 from .status_words import explain, report_pointer, series_status
 from .query import UNPRICED_REASONS, Selection, category_breakdown, compare_periods, context_sizes, report, run_ranking, series
@@ -323,6 +323,7 @@ def markdown(result: dict, options: tuple[str, ...] = ("--db",), explained: bool
               f"- Unavailable primary sources: {result['coverage']['unavailable_primary_sources']}; source issues: {len(result['coverage']['source_issues'])}{outside}; conflicts: {len(result['coverage']['conflicts'])}; copied responses reattributed: {result['coverage']['copied_responses_reattributed']}.",
               f"- Copies that disagree on speed or geo, unpriced: {len(result['coverage']['speed_geo_mismatches'])}.",
               f"- Group activity totals additive for this selection: {result['group_activity_totals_are_additive']}. Use the global summary when false."]
+    lines += [f"- {line}" for line in folder_words(result["coverage"], acknowledgment_text)]
     labels = result["coverage"].get("labels")
     if labels is not None:
         lines.append(f"- Labels: {labels['unlabeled_events']} unlabeled "

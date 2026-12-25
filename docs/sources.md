@@ -132,6 +132,22 @@ The work of a deleted log keeps the name it was stored with. An alias that would
 repository of its worktree, makes the report `partial` until you remove the alias. A log deleted before the
 version that joins worktrees keeps the path of its worktree as its repository.
 
+**The report says when a folder does not confirm its repository**, by what the last `ingest` saw. `report`, `compare`
+and the command without arguments have the first three cases under `Folders`, with the number of log files; the JSON has all four:
+
+| In `coverage.folders` | The folder | What to do |
+| --- | --- | --- |
+| `other` | now belongs to another repository; the earlier work stays under the first | An alias, if the first is wrong |
+| `guessed` | had no repository when the log was read; its name comes from other logs, or from a folder above | An alias, if the guess is wrong |
+| `unattributed` | has no known repository: it is not in Git, was gone before the log was read, or cannot be read | Nothing, unless you want a name: then an alias |
+| `gone` | is gone, or no longer in Git; the work keeps its repository | Nothing. If you renamed the repository, its work is in two rows: the example above joins them |
+
+Write the alias for the working folder, which is `cwd` in the log, not for the repository that the report shows: that one would
+rename its correct work too, and the line would stay. An alias names all the work of its folder, before and after it changed hands, from the next `ingest`.
+
+Only log files that are still there and have work in the report count. `repos` has the files of each repository, when the report
+shows repositories; a file with work in two is in both. The report does not show the working folder.
+
 **A new database forgets.** The names are kept only in the database. One made again from the logs finds nothing
 for folders that are gone, so keep the database, or write aliases for what matters.
 
