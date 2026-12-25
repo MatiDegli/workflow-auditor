@@ -395,6 +395,7 @@ class Parsed:
     digest: str
     raw_lines: int
     account: str | None = field(default=None, kw_only=True)  # Of Codex: a hash, see QuotaReadings.account().
+    accounts: dict = field(default_factory=dict, kw_only=True)  # Of Claude, by the file's own agent: its last answer, and `[from, hash]` for each change.
     receipt: dict
     codex_copy: dict = field(default_factory=dict)  # A fork's parent, the lines its issues name, and the run of a file without rows.
     quota: list[tuple] = field(default_factory=list)  # Codex's readings of the account's limits.
@@ -625,6 +626,10 @@ def parse(path: Path, source: dict, config: dict, folder: Callable[[str | None],
     excused: set[int] = set()
     responses = Responses()
     file_sid, file_aid = claude_file_agent(path)
+    account: str | None = None  # Claude: the one that the latest line of this file's own agent names.
+    accounts: dict[str, list] = {}
+    def own(sid: str, aid: str) -> bool:  # A row of another session, or of another agent, is a copy.
+        return aid == file_aid and (sid == file_sid if aid == "main" else sid in path.parts)  # Some are deeper than subagents/.
     if kind == "claude":
         sidecar = path.with_suffix(".meta.json")
         if sidecar.is_file():
@@ -653,6 +658,10 @@ def parse(path: Path, source: dict, config: dict, folder: Callable[[str | None],
         if "timestamp" in row:
             stamps[line] = row["timestamp"]
         try:
+            if kind == "claude" and row.get("type") in ("session-owner", "attachment") and own(
+                    row.get("sessionId") or file_sid, row.get("agentId") or file_aid):
+                named = row if row["type"] == "session-owner" else row.get("attachment")
+                account = quota.account(named, "claude", "accountUuid") or account
             if kind == "normalized":
                 values = dict(row)
                 for k in ("at", "start", "end", "activity_start", "activity_end"):
@@ -693,6 +702,11 @@ def parse(path: Path, source: dict, config: dict, folder: Callable[[str | None],
                                     claude_tokens(usage), "point", at=timestamp(row.get("timestamp")),
                                     speed=service_option(usage.get("speed"), "standard"),
                                     geo=service_option(usage.get("inference_geo"), "global")))
+                if events[-1].at is not None and own(sid, aid):
+                    known = accounts.setdefault(agent, [events[-1].at, []])
+                    known[0] = max(known[0], events[-1].at)
+                    if account and (not known[1] or known[1][-1][1] != account):
+                        known[1].append([events[-1].at, account])
                 yields.append(line)
                 responses.claude_block(events[-1], len(events) - 1, row)
             elif kind == "claude" and row.get("type") in ("user", "attachment"):
@@ -852,6 +866,7 @@ def parse(path: Path, source: dict, config: dict, folder: Callable[[str | None],
     parsed = finish(events, issues, digest.hexdigest(), last_line)
     if kind == "codex" and meta_line == 1:  # A later one can be that of a fork's parent.
         parsed.account = quota.account(meta)
+    parsed.accounts = accounts
     return parsed
 
 
@@ -1083,6 +1098,7 @@ def ingest(store: Store, config: dict, progress=None, full: bool = False) -> dic
                                           "membership_settings": membership_settings(source),
                                           "role_metadata": "sidecar agentType or explicit configuration", "bytes": before.st_size,
                                           **({"account": parsed.account} if parsed.account else {}),
+                                          **({"accounts": parsed.accounts} if parsed.accounts else {}),
                                           "folders": folders.marks(own, parsed.receipt, source, config),
                                           **({"read": read} if read else {})}, primary, parsed.quota)
                     imported += 1

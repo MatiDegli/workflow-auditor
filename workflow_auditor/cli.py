@@ -633,7 +633,7 @@ def main(argv: list[str] | None = None) -> int:
         if command not in ("runs", "context", "categories"):
             sub.add_argument("--group-by", default="" if command == "series" else "repo,provider,role",
                              help="Comma-separated: repo,provider,role,agent,model,client,run,label"
-                             + (",change,stage" if command != "compare" else "") + " (label needs --labels)")
+                             + (",account,change,stage" if command != "compare" else "") + " (label needs --labels)")
         sub.add_argument("--activity", choices=("buckets", "observed", "recorded"), default="buckets",
                          help="How agent-hours are counted: 10-minute blocks (default), only the intervals that normalized input gives, "
                               "or the recorded times of each answer and its tools"

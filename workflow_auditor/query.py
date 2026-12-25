@@ -11,7 +11,9 @@ import bisect
 import json
 import math
 import re
+import time
 
+from .accounts import Accounts
 from .labels import UNLABELED, Labels, Marks
 from .acknowledgments import Acknowledgments, FIELDS, match_acknowledgments
 from .model import INFORMATIONAL, MISMATCH, Event, TOKEN_FIELDS, issue_touches, merge_intervals, money
@@ -44,7 +46,7 @@ class Selection:
             raise ValueError("Unsupported activity method")
         if type(self.bucket_seconds) is not int or not 1 <= self.bucket_seconds <= 3600:
             raise ValueError("Bucket length must be an integer from 1 to 3600 seconds")
-        if any(x not in ("repo", "provider", "role", "agent", "model", "client", "run", "label", *MARK_GROUPS) for x in self.group_by):
+        if any(x not in ("repo", "provider", "role", "agent", "model", "client", "run", "label", "account", *MARK_GROUPS) for x in self.group_by):
             raise ValueError("Unsupported grouping")
         if "label" in self.group_by and self.labels is None:
             raise ValueError("--group-by label requires --labels")
@@ -62,6 +64,11 @@ class Selection:
 def marks_of(loaded: _Loaded, selection: Selection) -> Marks | None:
     """For a report by change or stage only."""
     return None if MARK_GROUPS.isdisjoint(selection.group_by) else Marks(loaded.events, loaded.rest, loaded.sources, selection.labels)
+
+
+def accounts_of(store: Store, loaded: _Loaded, selection: Selection) -> Accounts | None:
+    """For a report by account only."""
+    return Accounts(store, loaded.events, loaded.sources, time.time()) if "account" in selection.group_by else None
 
 
 def has_times(event: Event) -> bool:
@@ -463,7 +470,8 @@ def _report(store: Store, selection: Selection, price_book: dict | None = None,
     selected, omitted, tree_issues = select(loaded.events, selection, assignment, crossers=crossers, rest=loaded.rest)
     result = _view(loaded, selection, quotes, selected, omitted, tree_issues,
                    revalued=price_book is not None, assignment=assignment, crossers=crossers,
-                   acknowledgments=acknowledgments, dispositions=dispositions, matched=matched, marks=marks_of(loaded, selection))
+                   acknowledgments=acknowledgments, dispositions=dispositions, matched=matched, marks=marks_of(loaded, selection),
+                   accounts=accounts_of(store, loaded, selection))
     overlaps = {tuple(x) for x in result["coverage"]["aggregate_detail_overlaps"]}
     counted = [*selected, *(e for e in crossers if e.time_kind == "point")]
     if overlaps:
@@ -536,8 +544,10 @@ class _Loaded:
 def _load(store: Store, selection: Selection = Selection()) -> _Loaded:
     """What a report of this selection needs. A report that looks at an event outside its dates, for more than what
     Store.events() says, must load without them. With --label the events left out are counted by their label, so all are read;
-    also with labels by change or stage, since one outside the dates can mark an agent whose session orchestrates inside."""
-    whole = selection.label is not None or selection.labels is not None and not MARK_GROUPS.isdisjoint(selection.group_by)
+    also with labels by change or stage, since one outside the dates can mark an agent whose session orchestrates inside; and
+    by account, whose numbers go by first use."""
+    whole = (selection.label is not None or "account" in selection.group_by
+             or selection.labels is not None and not MARK_GROUPS.isdisjoint(selection.group_by))
     events, issues = store.events(*(None, None) if whole else (selection.since, selection.until))
     conflicts = [i for i in issues if i["code"] not in INFORMATIONAL]
     reattributed = {i["event"] for i in issues if i["code"] == "copied_response_reattributed"}
@@ -621,7 +631,7 @@ def _settle(loaded: _Loaded, selection: Selection, selected: list[Event], omitte
 
 def _view(loaded: _Loaded, selection: Selection, quotes: Quotes, selected: list[Event],
           omitted: dict, tree_issues: list[dict], revalued: bool = False, assignment=None, crossers=(),
-          acknowledgments: Acknowledgments | None = None, dispositions=(), matched=frozenset(), hours=None, marks=None) -> dict:
+          acknowledgments: Acknowledgments | None = None, dispositions=(), matched=frozenset(), hours=None, marks=None, accounts=None) -> dict:
     book = quotes.book
     labels_entry = ({"file_sha256": selection.labels.sha256, "labels": len(selection.labels.labels),
                      **assignment.counts(selected)} if selection.labels is not None else None)
@@ -630,7 +640,8 @@ def _view(loaded: _Loaded, selection: Selection, quotes: Quotes, selected: list[
     outside = len(loaded.source_issues) - len(touching)
 
     def group_key(e):
-        return tuple(assignment.of(e) if key == "label" else marks.of(e)[key] if key in MARK_GROUPS else getattr(e, key) for key in selection.group_by)
+        return tuple(assignment.of(e) if key == "label" else marks.of(e)[key] if key in MARK_GROUPS else
+                     accounts.of(e) if key == "account" else getattr(e, key) for key in selection.group_by)
 
     grouped: dict[tuple, list[Event]] = defaultdict(list)
     crossing_groups: dict[tuple, list[Event]] = defaultdict(list)
@@ -1121,13 +1132,13 @@ def _series(store: Store, selection: Selection, every: str, tz: str | None, pric
     quotes = _quotes(price_book, loaded.config)
     assignment = selection.labels.assign(loaded.events) if selection.labels is not None else None
     in_window = _Windows(loaded, selection, assignment)
-    overlapping, crossing, marks = set(), set(), marks_of(loaded, selection)
+    overlapping, crossing, marks, accounts = set(), set(), marks_of(loaded, selection), accounts_of(store, loaded, selection)
 
     def period_view(start: float, end: float, crossers: list) -> dict:
         events, omitted = in_window.events(start, end, crossers=crossers)
         return _view(loaded, replace(selection, since=start, until=end), quotes, events, omitted, in_window.tree_issues,
                      revalued=price_book is not None, assignment=assignment, crossers=crossers,
-                     acknowledgments=acknowledgments, dispositions=dispositions, matched=matched, marks=marks)
+                     acknowledgments=acknowledgments, dispositions=dispositions, matched=matched, marks=marks, accounts=accounts)
 
     coverage = period_view(selection.since, selection.until, [])
     periods = []
@@ -1167,8 +1178,8 @@ def compare_periods(store: Store, before: Selection, after: Selection, price_boo
 def _compare_periods(store: Store, before: Selection, after: Selection, price_book: dict | None = None) -> dict:
     if (before.activity, before.bucket_seconds) != (after.activity, after.bucket_seconds):
         raise ValueError("Comparison activity definitions must match")
-    if not MARK_GROUPS.isdisjoint(before.group_by + after.group_by):
-        raise ValueError("compare does not group by change or stage; report and series do")
+    if not {"account", *MARK_GROUPS}.isdisjoint(before.group_by + after.group_by):
+        raise ValueError("compare does not group by account, change or stage; report and series do")
     quotes = _quotes(price_book, store.config())
     left, right = (_report(store, side, price_book, quotes=quotes) for side in (before, after))
     changes = {}

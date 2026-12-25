@@ -60,12 +60,13 @@ class QuotaReadings:
         self.windows[window] = [kept, entry, known if balance is None else entry]
 
     @staticmethod
-    def account(meta: object) -> str | None:
-        """A short hash of the account that created a session, which only tells accounts apart; the id is never kept."""
-        found = meta.get("creator_account_id") if isinstance(meta, dict) else None  # Since version 0.163.0 of the CLI.
+    def account(meta: object, client: str = "codex", field: str = "creator_account_id") -> str | None:
+        """A short hash of the account that a record names, which only tells accounts apart; the id is never kept.
+        Codex names the one that created the session, since version 0.163.0 of its CLI."""
+        found = meta.get(field) if isinstance(meta, dict) else None
         if not (found and isinstance(found, str)):
             return None
-        return hashlib.sha256(b"workflow-auditor codex account " + found.encode("utf-8", "backslashreplace")).hexdigest()[:12]
+        return hashlib.sha256(f"workflow-auditor {client} account ".encode() + found.encode("utf-8", "backslashreplace")).hexdigest()[:12]
 
     def rows(self) -> list[tuple]:
         """In the order of the file."""

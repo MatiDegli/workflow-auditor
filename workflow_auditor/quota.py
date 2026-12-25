@@ -15,6 +15,7 @@ import sqlite3
 import sys
 import threading
 
+from .accounts import NAMES, OWN, active, codex_numbers
 from .adapters import SHAPE_ERRORS, local_path, recorded_time
 from .overview import say, started_as
 from .present import clean, short_names, tokens
@@ -34,14 +35,6 @@ SHOWN, UNPRICED = 5, 3  # Names in a line of the shares, and models without a pr
 PATIENCE = 3  # Seconds of work before a word about it.
 TIMES = {"as_of", "since", "until", "at", "starts", "resets", "fell_at", "window_average", "last_24_hours", "topped_up_at",
          "used_up_at", "other_window_from"}
-NAMES = {"openai": "Codex", "anthropic": "Claude Code"}
-# The sources that the reports choose. A fork repeats its parent's readings, dated at its own start: they would make
-# an old percentage look new. For speed, most sources are neither left out nor forks, and only those with readings are looked at.
-LEFT_OUT = "status='retired' OR :active<>'[]' AND registration NOT IN (SELECT value FROM json_each(:active))"
-OWN = f"""(source_id NOT IN (SELECT id FROM sources WHERE id IN (SELECT source_id FROM quota) AND ({LEFT_OUT}
-                            OR json_extract(detail,'$.codex_copy.parent') IS NOT NULL OR json_extract(detail,'$.codex_copy.fork')))
-  OR source_id NOT IN (SELECT id FROM sources WHERE {LEFT_OUT})
-     AND at>:copied+(SELECT at FROM quota WHERE source_id=q.source_id AND n=0))"""
 
 
 def limits(rows: Iterable[tuple], now: float, accounts: dict[str, int] | None = None) -> list[dict]:
@@ -202,8 +195,7 @@ def stored(store: Store, now: float, past: bool = False) -> tuple[list[tuple], d
         if not store.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='quota'").fetchone():
             raise ValueError("This database holds no readings of the limits: the version that wrote it did not store "
                              f"them. `{started_as()} ingest` adds them")
-        active = json.dumps([s["name"] for s in store.config().get("sources", [])])
-        rows, wanted = [], {"now": now, "active": active, "copied": COPIED}
+        rows, wanted = [], {"now": now, "active": active(store), "copied": COPIED}
         newest = f"SELECT limit_id,minutes,max(at) FROM quota q WHERE at<=:now AND {OWN} GROUP BY 1,2"
         for name, minutes, last in store.db.execute(newest, wanted).fetchall():
             if past and minutes != WEEK:
@@ -213,11 +205,8 @@ def stored(store: Store, now: float, past: bool = False) -> tuple[list[tuple], d
                 "FROM quota q WHERE at BETWEEN :since AND :now AND minutes=:minutes AND limit_id IS :name "
                 f"AND {OWN} ORDER BY at,source_id,n",
                 {**wanted, "name": name, "minutes": minutes, "since": 0 if past else last - minutes * 60})
-        known = store.db.execute(
-            "SELECT first,json_extract(detail,'$.account') account,'codex_log:'||id FROM sources JOIN (SELECT source_id,min(at) first "
-            f"FROM quota q WHERE at<=:now AND {OWN} GROUP BY 1) ON id=source_id WHERE account IS NOT NULL ORDER BY 1,2", wanted).fetchall()
-        numbers = {account: n for n, account in enumerate(dict.fromkeys(account for _, account, _ in known), 1)}
-        return rows, {source: numbers[account] for _, account, source in known} if len(numbers) > 1 else {}
+        numbers, known = codex_numbers(store, now)
+        return rows, {f"codex_log:{source}": numbers[account] for source, account in known} if len(numbers) > 1 else {}
     except sqlite3.DatabaseError as exc:
         raise ValueError(f"Cannot read the readings of the limits in this database: {exc}") from exc
 

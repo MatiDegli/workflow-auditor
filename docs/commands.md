@@ -100,7 +100,7 @@ half-open, `[start, end)`. A detailed token record is placed at its own timestam
 spread over minutes.
 
 A report with dates reads only the records it needs and counts the others, so a week takes less time and
-memory than all history; `--label` and `html` read everything. A damaged record stops the reports that read
+memory than all history; `--label`, `--group-by account` and `html` read everything. A damaged record stops the reports that read
 it: one outside the dates may be found only by a report without them.
 
 ```bash
@@ -241,6 +241,35 @@ have no mark: use a label.
 
 Only `report` and `series` take these two groups: `compare` refuses them, and the other commands have no
 `--group-by`.
+
+## Use by account
+
+With several accounts of Claude Code or Codex, `--group-by account` shows what each one used:
+
+```bash
+python3 audit.py report --db data/my-workflow.sqlite --group-by account,model
+```
+
+The groups are "Claude Code, account 1", "Codex, account 1" and so on, and "not recorded" for all other work: that of
+GLM, the Router and other providers, and of logs that name no account. `ingest` keeps only a short hash of each account's
+id. After an update, the next `ingest` reads each log that still exists once and finds it.
+
+- **Claude Code** names the account in lines of its recent logs. Work is of the account in the last such line before it,
+  and before the first one it is "not recorded": an old session can get the line weeks later, when it is resumed.
+- When an agent's log gives no account to some work, that work is of the account that the log of its session gives at
+  that time. Logs of agents from before about 2026-12-10 name none.
+- **Codex** names the account that [created the session](#several-codex-accounts), so work done there after you change
+  the account still counts under the old one.
+- Work that a log copied from another, as a continued session does, is of the account of the log that made it. In
+  some cases the logs do not tell which one that is, and copied work can count under the account of the copy: when the
+  first log was never read, when its session went on after it was copied, when the copy has no new work yet, and when
+  one session is kept in two folders under two accounts.
+- The numbers are of the whole database, whatever the dates of the report. Those of Claude Code go by the earliest work
+  that counts under each account. Those of Codex are the ones that `quota` shows, by first reading of a limit; accounts
+  without a reading come after them, by earliest work. They can change: when `ingest` reads an older log later, and in
+  Codex also when an account without a reading gets its first one.
+
+Only `report` and `series` take this group.
 
 ## Series over calendar periods
 
@@ -440,7 +469,7 @@ After an update, the next `ingest` reads each log that still exists once and fin
 - `--past N` gives N windows for each account. "No use of account 1 read" can hide use under "account not recorded".
 - In JSON, `account` is the number or null; `quota` without `--past` has it only for Codex and when several are known.
   `other_window_account` is that of the window in `other_window_from`.
-- Claude Code, z.ai and `--live` tell of no account.
+- The readings of Claude Code and z.ai, and those of `--live`, name no account.
 
 ## List estimate by token category
 
