@@ -17,6 +17,7 @@ import threading
 
 from .accounts import NAMES, OWN, active, codex_numbers
 from .adapters import SHAPE_ERRORS, local_path, recorded_time
+from .labels import UNLABELED
 from .overview import say, started_as
 from .present import clean, short_names, tokens
 from .query import Selection, report
@@ -35,6 +36,7 @@ SHOWN, UNPRICED = 5, 3  # Names in a line of the shares, and models without a pr
 PATIENCE = 3  # Seconds of work before a word about it.
 TIMES = {"as_of", "since", "until", "at", "starts", "resets", "fell_at", "window_average", "last_24_hours", "topped_up_at",
          "used_up_at", "other_window_from"}
+DAMAGED = ValueError, KeyError, TypeError, sqlite3.Error  # A damaged database gives any of them.
 
 
 def limits(rows: Iterable[tuple], now: float, accounts: dict[str, int] | None = None) -> list[dict]:
@@ -283,6 +285,13 @@ def dates_of_use(limit: dict) -> tuple[int, int] | None:
     return (since, until) if limit["window_minutes"] == WEEK and limit["state"] != "reset" and since < until else None
 
 
+def soon() -> threading.Timer:
+    """Started: it says that the load takes long, unless it is cancelled first."""
+    slow = threading.Timer(PATIENCE, aside, ["Reading the logged use, to show what used each weekly limit."])
+    slow.start()
+    return slow
+
+
 def add_shares(store: Store, found: list[dict]) -> None:
     """`used_by` for each weekly limit."""
     windows: dict[tuple, list[dict]] = {}
@@ -290,14 +299,13 @@ def add_shares(store: Store, found: list[dict]) -> None:
         dates = dates_of_use(limit)
         if dates:
             windows.setdefault((limit["provider"], *dates), []).append(limit)
-    slow = threading.Timer(PATIENCE, aside, ["Reading the logged use, to show what used each weekly limit."])
-    slow.start()
+    slow = soon()
     try:
         with store.read_snapshot():  # One load for all the limits.
             for (provider, *dates), those in windows.items():
                 try:
                     shares = used_by(store, provider, *dates)
-                except (ValueError, KeyError, TypeError, sqlite3.Error) as exc:  # A damaged database gives any of them.
+                except DAMAGED as exc:
                     aside(f"What used {NAMES.get(provider, provider)} is not shown: {exc}")
                     continue
                 for limit in those if shares else ():
@@ -337,7 +345,7 @@ def plain(value: object, key: str = "") -> object:
         return [plain(v) for v in value]
     if key in TIMES and isinstance(value, (int, float)):
         return f"{datetime.fromtimestamp(int(value), timezone.utc):%Y-%m-%dT%H:%M:%SZ}"
-    return round(value, 4 if key == "share" else 1) if isinstance(value, float) else value
+    return round(value, 4 if key in ("share", "logged_after_reading") else 1) if isinstance(value, float) else value
 
 
 def span(seconds: float) -> str:
@@ -386,18 +394,18 @@ def other_words(limit: dict, other: dict, day: Callable[[float], str]) -> str:
             + (", or a reset typed wrong" if "typed" in (limit["reading"]["source"], other["source"]) else ""))
 
 
-def leading(rows: list[tuple]) -> tuple[list[tuple], float]:
+def leading(rows: list[tuple], always: tuple = ("unattributed", "unknown")) -> tuple[list[tuple], float]:
     """The `(name, share)` that a short list shows, and the share of the others."""
-    first = [row for n, row in enumerate(rows) if n < SHOWN - (len(rows) > SHOWN) or row[0] in ("unattributed", "unknown")]
+    first = [row for n, row in enumerate(rows) if n < SHOWN - (len(rows) > SHOWN) or row[0] in always]
     return first, sum(share for _, share in rows) - sum(share for _, share in first) if len(first) < len(rows) else 0
 
 
 def shares_text(used: dict) -> list[tuple[str, str]]:
     """The lines of `used_by`: a label and its words. The roles are in JSON alone."""
     lines, paths = [], short_names([row["name"] for row in used["repo"]])
-    for key, label in (("repo", "repository"), ("model", "model")):
-        rows = [(paths.get(row["name"], row["name"]) if key == "repo" else row["name"], row["share"]) for row in used[key]]
-        first, others = leading(rows)
+    for key, label in (("repo", "repository"), ("model", "model"), ("label", "label")):
+        rows = [(paths.get(row["name"], row["name"]) if key == "repo" else row["name"], row["share"]) for row in used.get(key, ())]
+        first, others = leading(rows, (UNLABELED,)) if key == "label" else leading(rows)
         if len(first) < len(rows):
             first.append(("others", others))
         if rows:
@@ -489,18 +497,23 @@ def options(command: argparse.ArgumentParser, db_help: str) -> None:
                          "are yours, and are read from the tool's folder whichever database this names")
     command.add_argument("--past", type=int, nargs="?", const=4, metavar="N", help="Instead, the last N windows of each "
                          "weekly limit that ended (4 when N is left out), and how much was left at most")
+    command.add_argument("--labels", type=Path, help="With --past: your task labels file, to show also what each label used")
     command.add_argument("--live", action="store_true", help="Read Codex's newest session files, not the database; without a reading, exit 2")
     command.add_argument("--sessions", type=Path, help="With --live: where the session files are (default: $CODEX_HOME/sessions, or ~/.codex/sessions)")
     command.add_argument("--margin", type=float, help="With --live: exit 1 when a window of a day or more is used up, or now "
                                                       "more than this many points above an even pace")
 
 
+def put(words: str) -> None:
+    encoding = getattr(sys.stdout, "encoding", None) or "utf-8"  # A name may not fit it.
+    print(words.encode(encoding, "backslashreplace").decode(encoding), end="")
+
+
 def show(args: argparse.Namespace, found: list[dict], now: float) -> None:
     if args.format == "json":
         print(json.dumps(plain({"schema": "workflow_auditor.quota.v1", "as_of": now, "limits": found}), indent=2))
     else:
-        words, encoding = text(found, now, args.margin), getattr(sys.stdout, "encoding", None) or "utf-8"  # A name may not fit it.
-        print(words.encode(encoding, "backslashreplace").decode(encoding), end="")
+        put(text(found, now, args.margin))
 
 
 def recorded_notes(trouble: list[str]) -> list[tuple]:
@@ -575,6 +588,8 @@ def tell(trouble: list[str]) -> None:
 
 
 def recorded(args: argparse.Namespace, store: Store | None, trouble: list[str], now: float) -> int:
+    if args.labels:
+        raise ValueError("--labels goes with --past")
     found = known(args, store, trouble, now, limits)
     if store:
         add_shares(store, found)
@@ -591,6 +606,8 @@ def recorded(args: argparse.Namespace, store: Store | None, trouble: list[str], 
 def live(args: argparse.Namespace, usual: str, now: float) -> int:
     if args.past is not None:
         raise ValueError("--past reads the database and what note-quota recorded: leave out --live, --sessions and --margin")
+    if args.labels:
+        raise ValueError("--labels goes with --past")
     if not args.live:
         raise ValueError("--sessions and --margin go with --live")
     if args.db or args.provider not in (None, "openai"):

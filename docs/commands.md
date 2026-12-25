@@ -16,7 +16,7 @@ Commands are written as `python3 audit.py ...`, which runs from a checkout. With
 | `runs` | The runs with the highest list estimate |
 | `context` | How large the requests are |
 | `categories` | The list estimate split into fresh input, cache and output |
-| `quota` | How much of each limit is used, at what pace, and what used it; `--past`: what past weeks left |
+| `quota` | How much of each limit is used, at what pace, and what used it; `--past`: what past weeks left, and what used the newest |
 | `note-quota` | Records how much of a limit is used, typed or from Claude Code's status line |
 
 ## One command
@@ -405,10 +405,18 @@ Write your own percentage and next reset: a time that has passed, or is more tha
 Claude Code, weekly windows that ended
   Sat 19 Dec 13:00 to Sat 26 Dec 13:00  40% used: at most 60% was left
     last read            38 h before the reset
+                         none of the logged use came after it
     fell                 from 55% to 25% on Mon 21 Dec 05:00
+    what used Claude Code, by list price (an estimate, of the logged use)
+      repository         shop-api 77%   docs 23%
+      model              claude-opus-5-6 81%   claude-sonnet-5-6 19%
 Codex, weekly windows that ended
   Sat 19 Dec 23:00 to Sat 26 Dec 23:00  64% used: at most 36% was left
     last read            31 h before the reset
+                         22% of the logged use came after it
+    what used Codex, by list price (an estimate, of the logged use)
+      repository         shop-api 52%   billing 30%   docs 18%
+      model              gpt-6.2-sol 100%
   Wed 16 Dec 17:00 to Wed 23 Dec 17:00  read 35%; another began 19 Dec 23:00
   Thu 10 Dec 19:00 to Thu 17 Dec 19:00  read 90%; another began 16 Dec 17:00
   Sun 29 Nov 03:00 to Thu 10 Dec 19:00  no use read: what was left is unknown
@@ -417,9 +425,15 @@ Codex, weekly windows that ended
 Another window before the reset means a reset given early or another account:
 what was left is then unknown.
 A fall means a reset given early, another account or an old value from an idle
-session. The use before it is not counted.
+session. The use before it is not in the percentage; the shares cover the whole
+week.
 If a reset came early after the last reading, more was left.
 A percentage covers the whole account, other machines and chat included.
+The shares cover only the logs read here.
+What used a week is shown only for the newest one that ended in the last 28 days
+and in which no other window began.
+Any other: `report --provider P --group-by repo --since S --until U`; --format
+json has them as provider, starts and resets.
 ```
 
 - **"At most"**: the use after the last reading is not known, so less may have been left. An estimate is never given.
@@ -441,7 +455,14 @@ A percentage covers the whole account, other machines and chat included.
 - **"No use read"**: at least a week passed between two windows without a percentage above 0. A window that was never
   read above 0% is not listed. Claude Code's windows are known only from the first use of `note-quota`.
 - The 5-hour windows are left out, and `--past` does not go with `--live`, `--sessions` or `--margin`.
-- To see what used a past week, give its dates to `report --since --until --group-by repo`.
+- **"What used Codex"**, or Claude Code, or one account's logged use: as [without `--past`](#how-much-of-a-limit-is-used), but of the
+  whole week, from its start to its reset, also after a fall. It is not a part of the percentage. When another window began before the
+  reset, the week has no shares, since whose use it was is not known. A limit with its own name, such as that of one model, has none either.
+  "Partial" means that some use may be missing: `notes` in JSON tells what, and so does `report`.
+- **"Came after it"**: the part of that same use that was logged after the last reading. It does not say how many points
+  they were. It is left out when the shares may not be of all the use: a model has no price, the logs were not read
+  whole, or some use has no account or that of another.
+- `--labels FILE` adds a line with what each of your [task labels](#task-labels) used. The other shares do not change.
 - Windows of one limit can end within 10 minutes of each other. Two of them count as two only when the readings go from one
   reset to the other, back, and again to the other, and the resets are more than a minute apart. A reset that only moves
   a little, or drifts one way, is one window. One case is told wrong: a reset that moved by more than a minute, while an old
@@ -450,7 +471,8 @@ A percentage covers the whole account, other machines and chat included.
   began before the reset (`other_window_from`), or it jumped after a fall (`jumped_to`). `reading` has the time of the
   last reading, and `hours_unread` its distance to the reset. `rose_after_other` is null when nothing was read before the
   other window began. `falls` has at most 20 falls, the first and the last ones, and `falls_count` their number.
-  `sources` names those of all the readings, of the other window too.
+  `sources` names those of all the readings, of the other window too. Only a window with shares has `used_by`, with every
+  name and the roles, and `logged_after_reading`, a part of 1, or null when it is left out.
 
 ### Several Codex accounts
 
@@ -467,6 +489,10 @@ After an update, the next `ingest` reads each log that still exists once and fin
 - A window of older sessions, of typed readings, or with as many readings of one account as of another is under
   "account not recorded", when some other window shown has an account.
 - `--past N` gives N windows for each account. "No use of account 1 read" can hide use under "account not recorded".
+- What used a past week is the logged use of that account alone, when the window has one. Use with no account recorded is then
+  left out, and a line says so (`accounts_note` in JSON). A session counts for the account that created it, also when you resume it
+  after a change. A window of no recorded account has no shares when a known account worked in its dates. The readings of Claude Code
+  name no account: when two worked in the week, the shares are of both, and a line says it.
 - In JSON, `account` is the number or null; `quota` without `--past` has it only for Codex and when several are known.
   `other_window_account` is that of the window in `other_window_from`.
 - The readings of Claude Code and z.ai, and those of `--live`, name no account.

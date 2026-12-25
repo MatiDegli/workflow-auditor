@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections import Counter, defaultdict
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
@@ -482,6 +483,23 @@ def _report(store: Store, selection: Selection, price_book: dict | None = None,
     return result
 
 
+def reporter(store: Store, since: float, until: float, group_by: tuple[str, ...], labels: Labels | None = None) -> Callable[..., tuple]:
+    """For several reports of dates inside these, with one load: a function that gives each as `report` does, without `folders`,
+    and the accounts that worked in it. With `account` the amounts are of that one alone; the status and what is withheld stay
+    those of all. Only the account numbers that `quota` shows are those of `report`. The caller holds the snapshot."""
+    chosen = Selection(since, until, group_by=group_by, labels=labels)
+    loaded = _load(store, chosen)
+    quotes, accounts = _quotes(None, loaded.config), Accounts(store, loaded.events, loaded.sources, time.time())
+    assignment = labels.assign(loaded.events) if labels is not None else None
+
+    def make(provider: str, start: float, end: float, account: str | None = None) -> tuple[dict, set[str]]:
+        selection = replace(chosen, since=start, until=end, providers=(provider,))
+        selected, omitted, tree_issues = select(loaded.events, selection, assignment, rest=loaded.rest)
+        return (_view(loaded, selection, quotes, selected, omitted, tree_issues, assignment=assignment, accounts=accounts, only=account),
+                {accounts.of(e) for e in selected})
+    return make
+
+
 def folder_cases(store: Store, sources: list[dict], events: list[Event], named: bool) -> dict:
     """The log files that hold some of these events, the report's, and whose folder does not confirm their repository, by what
     the last ingest stored: no folder is looked at. `gone`, `other` and `guessed` are of Folders.marks(); `unattributed`,
@@ -631,12 +649,15 @@ def _settle(loaded: _Loaded, selection: Selection, selected: list[Event], omitte
 
 def _view(loaded: _Loaded, selection: Selection, quotes: Quotes, selected: list[Event],
           omitted: dict, tree_issues: list[dict], revalued: bool = False, assignment=None, crossers=(),
-          acknowledgments: Acknowledgments | None = None, dispositions=(), matched=frozenset(), hours=None, marks=None, accounts=None) -> dict:
+          acknowledgments: Acknowledgments | None = None, dispositions=(), matched=frozenset(), hours=None, marks=None, accounts=None,
+          only: str | None = None) -> dict:
     book = quotes.book
     labels_entry = ({"file_sha256": selection.labels.sha256, "labels": len(selection.labels.labels),
                      **assignment.counts(selected)} if selection.labels is not None else None)
     selected, withheld, overlap, touching, effective_issues, acknowledged, trust, boundary = _settle(
         loaded, selection, selected, omitted, tree_issues, matched)
+    if only:  # An account.
+        selected = [e for e in selected if accounts.of(e) == only]
     outside = len(loaded.source_issues) - len(touching)
 
     def group_key(e):

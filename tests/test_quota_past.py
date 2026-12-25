@@ -56,7 +56,13 @@ class LocalCase(unittest.TestCase):
 class WindowTests(LocalCase):
     def test_the_example_of_the_docs(self):
         """Fault: a form that differs from the one worked by hand and shown in the docs, or a line past 80 columns."""
-        words = text(past(*example(), now=RESETS + 24 * HOUR, count=4))
+        found = past(*example(), now=RESETS + 24 * HOUR, count=4)
+        for window, after, repos, models in ((found[0], 0.0, (("shop-api", 0.77), ("docs", 0.23)), (("claude-opus-5-6", 0.81), ("claude-sonnet-5-6", 0.19))),
+                                             (found[1], 0.22, (("shop-api", 0.52), ("billing", 0.3), ("docs", 0.18)), (("gpt-6.2-sol", 1.0),))):
+            window.update(logged_after_reading=after, used_by={
+                "status": "ready", "unpriced_models": [], "notes": [], "accounts_note": None,
+                **{key: [{"name": name, "share": share} for name, share in rows] for key, rows in (("repo", repos), ("model", models))}})
+        words = text(found, logged=True)
         self.assertIn(f"```text\n{words}```\n", DOCS.read_text(encoding="utf-8"))
         self.assertLessEqual(max(map(len, words.splitlines())), 80)
 
@@ -132,6 +138,7 @@ class WindowTests(LocalCase):
         found = one(row(50, 80), row(60, 20), row(70, 19))
         self.assertEqual((figures(found), found["falls"]), ((20, 80), [{"at": START + 60 * HOUR, "from_percent": 80, "to_percent": 20}]))
         self.assertIn("from 80% to 20% on Tue 22 Dec 11:00", text([found]))
+        self.assertIn("not in\nthe percentage.\n", text([found]))
         self.assertNotIn("idle", text([found]))  # Codex writes no old value.
 
     def test_a_fall_with_no_rise_after_it(self):
