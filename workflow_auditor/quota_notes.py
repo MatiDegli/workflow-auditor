@@ -19,7 +19,9 @@ WINDOWS = {"5h": 300, "week": 10080}
 SLOTS = (("five_hour", "5h", 300), ("seven_day", "7d", 10080))  # Claude Code's name, ours, minutes.
 KEYS = ("at", "provider", "limit", "minutes", "used", "resets_at", "how")  # Times in seconds since 1970.
 INPUT = 1 << 20  # Bytes; a real payload has a few thousand.
-LARGEST = 1 << 20  # Bytes of the file. Past it, the newest half stays: more than 3,000 rows.
+LARGEST = 1 << 20  # Bytes of the file. Past it, the newest half stays, more than 3,000 rows, and little of the rest.
+PAST = 2000  # Rows of past weeks that a cut keeps, a quarter of the file: 110 weeks of 18 rows. A fall adds up to 6.
+DAY, FALL = 86400, 2  # Seconds; and points, as in quota.py, which is not imported here.
 TAIL = 1 << 14  # Bytes read to find the last row of a window; one that is not there is only written again.
 WAIT = {"typed": 2.0, "status_line": 0.2}  # Seconds for other writers, which need about a millisecond each.
 SETTING = '"statusLine": {"type": "command", "command": "workflow-auditor note-quota --status-line"}'
@@ -142,10 +144,50 @@ def _append(path: str, file, new: list[tuple]) -> None:
     file.seek(max(0, size - LARGEST))
     data = file.read()
     start = data.find(b"\n", max(0, len(data) - LARGEST // 2)) + 1
-    typed_rows = {row[1:4]: row for row in _parse(data[:start])[0] if row[6] == "typed"}  # The newest of each limit stays.
+    old = _parse(data[:start])[0]
+    typed_rows = {row[1:4]: row for row in old if row[6] == "typed"}  # The newest of each limit stays.
+    telling = _telling(old)
+    past = [row for row in old if row in telling][-PAST:]
     with _open(path + ".new", "wb") as cut:
-        _write(cut, _lines(typed_rows.values()) + data[start:] + text)
+        _write(cut, _lines(typed_rows.values()) + _lines(past) + data[start:] + text)
     os.replace(path + ".new", path)  # Whole or not at all, also when killed here.
+
+
+def _telling(rows: list[tuple]) -> set[tuple]:
+    """Of the status line's weekly rows, those that tell how each week went: of every day the first one at its
+    highest value, as an idle session can repeat that value after another window began; the last one at the highest
+    value before a fall and before the week's end; the first one after a fall; and the first one at 100% or more.
+    The row before each of these stays too: where an idle session repeats an old value after a fall, it is the low row
+    that shows the jump. Without it `quota --past` would take the old value for the use, and say "at most" of what was
+    left when it is unknown. The last row of a day alone would hide a fall after a rise of the same day, and show one
+    where an idle session repeated an old value. Rows of which this cut cannot yet say that they are old values stay
+    until the next one."""
+    weeks: list[list[tuple]] = []
+    for row in sorted((r for r in rows if r[6] == "status_line" and r[3] == WINDOWS["week"]), key=lambda r: r[5]):
+        if not weeks or row[5] - weeks[-1][0][5] > MARGIN:
+            weeks.append([])
+        weeks[-1].append(row)
+    kept = set()
+    for week in weeks:
+        week.sort(key=lambda row: row[0])
+        high, days, last = 0, {}, week[0]  # Since the last fall: the highest value, and the rows to keep.
+        for number, row in enumerate(week):
+            at, used = row[0], row[4]
+            if high - used > FALL:
+                if any(r[4] >= high - FALL and r[0] <= at + DAY for r in week[number:]):
+                    continue  # An idle session's old value: `quota` does not take it for a fall either.
+                kept.update(days.values(), [last, row])
+                high, days = used, {}
+            if used >= 100 > high:
+                kept.add(row)  # When it was used up.
+            high = max(high, used)
+            if at // DAY not in days or used > days[at // DAY][4]:
+                days[at // DAY] = last = row
+            elif used == days[at // DAY][4]:
+                last = row
+        kept.update(days.values(), [last])
+        kept.update([before for before, row in zip(week, week[1:]) if row in kept])
+    return kept
 
 
 def _lines(rows) -> bytes:

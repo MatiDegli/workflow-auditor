@@ -5,13 +5,14 @@ from unittest import mock
 import fcntl
 import json
 import os
+import random
 import resource
 import subprocess
 import sys
 import tomllib
 
 from test_folder import FolderCase
-from workflow_auditor import quota_notes
+from workflow_auditor import quota, quota_notes
 from workflow_auditor.quota_notes import KEYS, noted
 
 REPO = Path(__file__).resolve().parent.parent
@@ -172,6 +173,78 @@ class NoteQuotaTests(FolderCase):
             rows, damaged = noted()
             self.assertEqual((damaged, [r[4] for r in rows if r[7] == 'typed']), (0, [71, 81, 9]))
             self.assertLess(self.file.stat().st_size, 3500)
+
+    def test_what_a_cut_keeps_of_a_week(self):
+        """Fault: a fall after a rise of the same day vanishes, an idle session's old value becomes a fall or the
+        first reading of its value, the time when a week was used up moves, the row that shows
+        an old value as a jump goes, a slow rise becomes a jump, a later cut keeps fewer rows, or a 5-hour or typed
+        row stays."""
+        day, reset = NOW // 86400 * 86400, NOW + 5 * 86400
+
+        def row(hours, used, moved=0, minutes=10080, how='status_line'):
+            return day + hours * 3600, 'anthropic', None, minutes, used, reset + moved, how
+        for name, rows, kept in (
+                ('a day', [row(1, 30), row(2, 31), row(3, 31), row(4, 30), row(25, 30), row(26, 33)], [0, 1, 4, 5]),
+                ('a value repeated after another window began', [row(11, 80), row(13, 80), row(14, 80)], [0, 1, 2]),
+                ('a value held until a fall', [row(1, 80), row(2, 80), row(3, 80), row(4, 9)], [0, 1, 2, 3]),
+                ('used up, and more on the same day', [row(1, 99), row(2, 100), row(3, 101), row(4, 104)], [0, 1, 2, 3]),
+                ('a clock that went back', [row(5, 60), row(1, 10), row(50, 62)], [0, 1, 2]),
+                ('a fall that the last rows of the days hide', [row(1, 30), row(30, 60), row(31, 20), row(32, 35)], [0, 1, 2, 3]),
+                ('a fall, and most of it used again after a day', [row(23, 89), row(25, 3), row(47, 50), row(70, 88)], [0, 1, 2, 3]),
+                ('an idle session last in the day', [row(1, 55), row(22, 60), row(23, 40), row(26, 60), row(48, 75)], [0, 1, 2, 3, 4]),
+                ('an old value after a fall', [row(1, 60), row(2, 5), row(3, 6), row(4, 60)], [0, 2, 3]),
+                ('a slow rise after a fall', [row(1, 60), row(2, 5), row(3, 20), row(4, 39), row(5, 40)], [0, 1, 3, 4]),
+                ('rows that tell nothing', [row(1, 10), row(2, 11), row(3, 11), row(4, 12), row(5, 13)], [3, 4]),
+                ('two resets', [row(1, 80, 500), row(2, 90, 7200), row(3, 81), row(4, 91, 7200)], [0, 1, 2, 3]),
+                ('not of the status line, or of 5 hours', [row(1, 5, minutes=300), row(2, 9, how='typed')], [])):
+            with self.subTest(name):
+                expected = {rows[number] for number in kept}
+                self.assertEqual(quota_notes._telling(rows), expected)
+                self.assertEqual(quota_notes._telling([row for row in rows if row in expected]), expected, 'at the next cut')
+        self.assertEqual((quota_notes.FALL, quota_notes.DAY), (quota.FALL, quota.DAY))
+
+    def test_a_year_of_cuts(self):
+        """Fault: a closed week, a day, a fall or the time of 100% goes at some cut, an earlier cut's rows go at the next one, or the
+        file grows without end."""
+        rng, week, first = random.Random(5), 7 * 86400, NOW // 86400 * 86400 - 60 * 7 * 86400
+        weeks, cuts, buffer = {}, 0, b''
+
+        def told(rows):
+            high, fell, points = quota._used(rows)
+            return high, fell, next((at for at, value in points if value >= 100), None)
+        self.typed(limit='Fable')
+        with mock.patch.object(quota_notes, 'LARGEST', 1 << 18):
+            for start in range(first, first + 52 * week, week):
+                used, falls = 0.0, rng.sample(range(24, 168), rng.choice((0, 0, 1, 2)))
+                for hour in range(168):
+                    used = 0.0 if hour in falls else min(104.0, used + rng.choice((0, 0, 0.5, 3)))
+                    shown = max(0.0, used - 9) if rng.random() < 0.05 else used  # An idle session's old value.
+                    rows = [(start + hour * 3600 + 60, 'anthropic', None, minutes, shown, end, 'status_line')
+                            for minutes, end in ((300, start + hour * 3600 + 9000), (10080, start + week))]
+                    weeks.setdefault(start + week, []).append(rows[1])
+                    buffer += quota_notes._lines(rows)
+                    if self.file.stat().st_size + len(buffer) > (1 << 18) - 500:  # Only the row that cuts goes one by one.
+                        with open(self.file, 'ab') as file:
+                            file.write(buffer)
+                        before, buffer = self.file.stat().st_size, b''
+                        while self.file.stat().st_size >= before:
+                            quota_notes._store([(rows[0][0], 'z.ai', None, 300, 5, rows[0][5], 'typed')])
+                        cuts += 1
+                        self.assertLess(self.file.stat().st_size, (1 << 17) + 130_000)
+            with open(self.file, 'ab') as file:
+                file.write(buffer)
+            rows, damaged = noted()
+            self.assertTrue(damaged == 0 and cuts > 15, cuts)
+            self.assertIn('Fable', {row[2] for row in rows})
+            for end, all_rows in weeks.items():
+                left = [row for row in rows if row[3] == 10080 and row[5] == end]
+                self.assertEqual(told(left), told([(*row[:6], None, row[6]) for row in all_rows]))
+                self.assertEqual({row[0] // 86400 for row in left}, {row[0] // 86400 for row in all_rows})
+            with mock.patch.object(quota_notes, 'PAST', 50), mock.patch.object(quota_notes, 'LARGEST', self.file.stat().st_size):
+                self.typed()
+            days = sorted({row[0] // 86400 for row in noted()[0] if row[3] == 10080 and row[7] == 'status_line'})
+            self.assertEqual(days, list(range(days[0], days[-1] + 1)), 'not the oldest went')
+            self.assertGreater(days[0], first // 86400 + 100)
 
     def test_the_wait_for_another_writer(self):
         """Fault: a lock held by another process keeps the status line from the screen, or a typed row gives up at once."""
