@@ -24,8 +24,8 @@ def activity(R, kind, at):
     if kind == "normalized" and R.random() < .5:
         return {"activity_start": at, "activity_end": at + 99.5, "activity_basis": "own"}
     if kind in CLIENTS and R.random() < .4:
-        native = {"activity_start": at - R.choice((0, 9.5, 5000)), "activity_end": at, "activity_basis": "native"}
-        return {**native, **R.choice(({}, {}, {"shell_until": at + 7200}, {"unclear_until": at + 60, "shell_until": at + 5}))}
+        native = {"activity_start": at - R.choice((0, 9.5, 20 * HOUR)), "activity_end": at + R.choice((0, 5000)), "activity_basis": "native"}
+        return {**native, **R.choice(({}, {}, {"shell_until": at + 20 * HOUR}, {"unclear_until": at + 20 * HOUR, "shell_until": at + 5001}))}
     return {}
 
 
@@ -128,7 +128,7 @@ def questions(tree, seed, selections):
         agents = one(["main", "a0", "s0:main", "sx1:a1"], .3)
         chosen = Q.Selection(since, until, one(["repo0", "repo1"]), one(["p0", "p1"]), one(["lead", "unknown"]), agents, one(["m0", "m2"]),
                              bool(agents) and R.random() < .6, tuple(R.sample(["repo", "provider", "role", "agent", "model", "client", "run"], R.randrange(4))),
-                             R.choice(("buckets", "buckets", "observed")))
+                             R.choice(("buckets", "observed", "recorded", "recorded")))
         named = replace(chosen, labels=labels, group_by=("label",))
         label = replace(named, label=R.choice(("one", "unlabeled")))
         asked = [("report", lambda s: Q.report(s, chosen)), ("labels", lambda s: Q.report(s, named)), ("one label", lambda s: Q.report(s, label)),

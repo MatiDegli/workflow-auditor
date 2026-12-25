@@ -119,7 +119,13 @@ python3 audit.py report --db data/my-workflow.sqlite --agent 'claude:SESSION:AGE
 python3 audit.py compare --db data/my-workflow.sqlite --repo my-project --group-by role \
   --before-start 2026-10-16T00:00:00Z --before-end 2026-10-18T00:00:00Z \
   --after-start 2026-10-18T00:00:00Z --after-end 2026-10-20T00:00:00Z --format markdown
+
+# Agent-hours from the times in the logs, not from 10-minute blocks.
+python3 audit.py report --db data/my-workflow.sqlite --repo my-project --activity recorded
 ```
+
+What `--activity recorded` counts and leaves out:
+[Hours from recorded times](accounting.md#hours-from-recorded-times). `html` always uses the blocks.
 
 Filters of different kinds combine with AND. `--agent` takes a full ID or a `:`-separated suffix;
 use the full ID to avoid matching several instances. `--descendants` walks the **known**

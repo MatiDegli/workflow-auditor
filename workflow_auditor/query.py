@@ -4,6 +4,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+from itertools import accumulate
 from typing import NamedTuple
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import bisect
@@ -35,7 +36,7 @@ class Selection:
     def __post_init__(self) -> None:
         if self.since is not None and self.until is not None and self.since >= self.until:
             raise ValueError("since must be before until")
-        if self.activity not in ("buckets", "observed"):
+        if self.activity not in ("buckets", "observed", "recorded"):
             raise ValueError("Unsupported activity method")
         if type(self.bucket_seconds) is not int or not 1 <= self.bucket_seconds <= 3600:
             raise ValueError("Bucket length must be an integer from 1 to 3600 seconds")
@@ -52,6 +53,24 @@ class Selection:
                 raise ValueError(f"--label names no label in the file: {self.label!r}")
         if self.descendants and not self.agents:
             raise ValueError("Descendant selection requires an agent")
+
+
+def has_times(event: Event) -> bool:
+    """Whether an agent's event has recorded times of its own work, from the log's records or given by its source."""
+    return bool(event.agent) and event.activity_start is not None and event.activity_basis in ("native", "own")
+
+
+def last_time(event: Event) -> float:
+    """Until when an event with recorded times worked, slept in the shell or ran a tool."""
+    return max(event.activity_end, event.shell_until or event.activity_end, event.unclear_until or event.activity_end)
+
+
+def reaches(event: Event, selection: Selection) -> bool:
+    """For the recorded hours: whether the times of an event dated outside are partly inside the dates."""
+    if selection.activity != "recorded" or not has_times(event):
+        return False
+    low = event.activity_start if selection.since is None else max(event.activity_start, selection.since)
+    return low < (last_time(event) if selection.until is None else min(last_time(event), selection.until))
 
 
 def agent_matches(value: str | None, query: str) -> bool:
@@ -127,6 +146,8 @@ def select(events: list[Event], selection: Selection, assignment=None, crossers=
                     continue
                 if (selection.since is not None and e.at < selection.since) or (selection.until is not None and e.at >= selection.until):
                     omitted["outside_window"] += 1
+                    if crossers is not None and reaches(e, selection):
+                        crossers.append(e)
                     continue
             else:
                 if e.start is None or e.end is None:
@@ -166,7 +187,56 @@ def agent_intervals(events: list[Event], selection: Selection) -> tuple[dict[str
     return {a: merge_intervals(values) for a, values in intervals.items()}, missing
 
 
+RECORDED_NOTE = ("Agent-hours run from each prompt or tool result to the end of the answer and of the tools it calls, by the times in the "
+                 "logs. Time between turns, and waits for other agents or for the reply to a question, are not counted. A tool counts "
+                 "for 10 minutes at most, any wait for approval included.")
+RECORDED_FIGURES = ("recorded_agent_hours", "bucketed_agent_hours", "bucketed_events", "shell_wait_agent_hours", "unclear_agent_hours")
+
+
+def recorded_activity(events: list[Event], selection: Selection, trustworthy: bool) -> dict:
+    """The hours from recorded times. Each moment of an agent is in one figure only, the first that holds it: active by
+    recorded times, active by the block of an event without them, waiting in the shell, unclear."""
+    since, until = (-math.inf if selection.since is None else selection.since), (math.inf if selection.until is None else selection.until)
+    timed: dict[str, tuple[list, list, list]] = defaultdict(lambda: ([], [], []))
+    without = []
+    for e in events:
+        if not has_times(e):
+            without.append(e)
+            continue
+        start = max(e.activity_start, since)
+        for spans, end in zip(timed[e.agent], (e.activity_end, e.shell_until, e.unclear_until)):
+            if end is not None:
+                spans.append((start, min(end, until)))  # merge_intervals() drops those that end before they start.
+    blocks, missing = agent_intervals(without, replace(selection, activity="buckets"))
+    seconds, everyone, working = [0, 0, 0, 0], [], 0
+    for agent in timed.keys() | blocks.keys():
+        active, shell, unclear = timed[agent] if agent in timed else ([], [], [])
+        covered, known = [], 0
+        for n, spans in enumerate((active, blocks.get(agent, []), shell, unclear)):
+            if spans:
+                covered = merge_intervals(covered + spans)
+                total = sum(end - start for start, end in covered)
+                seconds[n], known = seconds[n] + total - known, total
+            if n == 1:
+                everyone += covered
+                working += bool(covered)
+    recorded, bucketed, shell, unclear = (n / 3600 for n in seconds)
+    agent_hours = (seconds[0] + seconds[1]) / 3600
+    project = sum(end - start for start, end in merge_intervals(everyone)) / 3600
+    complete = trustworthy and not missing
+    count = sum(1 for e in without if e.agent and e.time_kind == "point" and e.at is not None)
+    return {"method": "native_intervals_v1", "bucket_seconds": selection.bucket_seconds, "estimated": count > 0,
+            "known_agent_hours": agent_hours, "agent_hours": agent_hours if complete else None,
+            **dict(zip(RECORDED_FIGURES, (recorded, bucketed, count, shell, unclear))),
+            "project_active_hours": project if complete else None,
+            "known_project_active_hours": project, "agents_with_activity": working,
+            "agents_or_aggregates_missing_activity": sorted(missing),
+            "parallelism": agent_hours / project if project and complete else None}
+
+
 def activity(events: list[Event], selection: Selection, trustworthy: bool = True) -> dict:
+    if selection.activity == "recorded":
+        return recorded_activity(events, selection, trustworthy)
     # Totals need every event's activity and a trustworthy selection; known subtotals always show.
     merged, missing = agent_intervals(events, selection)
     seconds = {a: sum(end - start for start, end in values) for a, values in merged.items()}
@@ -500,8 +570,11 @@ def _view(loaded: _Loaded, selection: Selection, quotes: Quotes, selected: list[
     crossing_groups: dict[tuple, list[Event]] = defaultdict(list)
     for e in selected:
         grouped[group_key(e)].append(e)
+    crossers = [e for e in crossers if e.time_kind == "aggregate" or (e.provider, e.run, e.model) not in overlap]
     for e in crossers:
         crossing_groups[group_key(e)].append(e)
+        if e.time_kind == "point":  # It worked inside the dates: its group has a row, though it may have no event.
+            grouped[group_key(e)]
     summary = metrics(selected, selection, quotes, trust, crossers=crossers, boundary=boundary, hours=hours)
     groups = [{"group": dict(zip(selection.group_by, key)),  # Without a dimension the one group is the summary.
                **(metrics(rows, selection, quotes, trust, crossers=crossing_groups[key], boundary=boundary)
@@ -562,7 +635,8 @@ def _view(loaded: _Loaded, selection: Selection, quotes: Quotes, selected: list[
                       "Request buckets estimate activity, not human work or measured CPU time.",
                       "Activity breakdowns may overlap within one agent bucket (models, providers, roles or repos); use the recomputed global summary.",
                       "Aggregates crossing a date boundary are withheld, never prorated.",
-                      "List estimates, CLI estimates, cash and subscription quota are separate measures."]}
+                      "List estimates, CLI estimates, cash and subscription quota are separate measures.",
+                      *([RECORDED_NOTE] if selection.activity == "recorded" else [])]}
 
 
 RUNS_INTERPRETATION = ("Runs ranked by known list estimate. List estimates are not billing; "
@@ -620,6 +694,7 @@ def _run_ranking(store: Store, selection: Selection, price_book: dict | None, to
             listed.append({"rank": rank, "run": run, "repos": repos, "providers": providers, "models": models,
                            "events": g["events"], "priced_events": entry["priced_events"],
                            "unpriced_events": g["unpriced_events"], "agent_hours": g["activity"]["agent_hours"],
+                           **{name: g["activity"][name] for name in RECORDED_FIGURES if name in g["activity"]},
                            "known_min": str(low), "known_max": str(high)})
         rankings.append({
             "unit": unit, "ranked_runs": n, "runs_with_unpriced_events": unpriced_runs,
@@ -632,8 +707,9 @@ def _run_ranking(store: Store, selection: Selection, price_book: dict | None, to
                                 "share_max": str(min(Decimal(1), tenth_max / total_min)) if total_min else None},
             "top": listed})
     return {"schema": "workflow_auditor.runs.v1", "status": by_run["status"], "selection": by_run["selection"],
-            "price_basis": by_run["price_basis"], "runs": len(by_run["groups"]),
-            "runs_without_priced_events": sum(1 for g in by_run["groups"] if not g["list_estimates"]),
+            "price_basis": by_run["price_basis"], "runs": sum(1 for g in by_run["groups"] if g["events"]),
+            "runs_without_priced_events": sum(1 for g in by_run["groups"] if g["events"] and not g["list_estimates"]),
+            **({"activity": by_run["summary"]["activity"]} if selection.activity == "recorded" else {}),
             "unpriced_events": by_run["summary"]["unpriced_events"], "omitted": by_run["coverage"]["omitted"],
             "rankings": rankings, "interpretation": RUNS_INTERPRETATION}
 
@@ -919,6 +995,12 @@ class _Windows:
         self.rest = [(p, e) for p, e in passing if not (e.time_kind == "point" and e.at is not None)]
         self.unknown = sum(1 for _, e in self.rest
                            if (e.at is None if e.time_kind == "point" else e.start is None or e.end is None))
+        # For the recorded hours: the timed events by the start of their work, and the latest end of any up to each. Those
+        # over an hour are apart, so that one long sleep does not make each later period look at all the others since.
+        self.selection, short, long = selection, [], []
+        for e in sorted((e for _, e in self.timed if has_times(e)), key=lambda e: e.activity_start) if selection.activity == "recorded" else []:
+            (long if last_time(e) - e.activity_start > 3600 else short).append(e)
+        self.worked = [(part, [e.activity_start for e in part], list(accumulate(map(last_time, part), max))) for part in (short, long) if part]
 
     def events(self, start: float, end: float, crossers=None) -> tuple[list[Event], dict]:
         lo, hi = bisect.bisect_left(self.times, start), bisect.bisect_left(self.times, end)
@@ -938,6 +1020,13 @@ class _Windows:
                     crossers.append(e)
             else:
                 chosen.append((position, e))
+        for worked, starts, ends in self.worked if crossers is not None else ():
+            period, n = replace(self.selection, since=start, until=end), bisect.bisect_left(starts, end)
+            while n and ends[n - 1] > start:  # Before that, none ends inside.
+                n -= 1
+                e = worked[n]
+                if not start <= e.at < end and reaches(e, period):
+                    crossers.append(e)
         chosen.sort(key=lambda pair: pair[0])
         return [e for _, e in chosen], omitted
 
@@ -979,7 +1068,7 @@ def _series(store: Store, selection: Selection, every: str, tz: str | None, pric
     for start, end, clipped in windows:
         crossers = []
         view = period_view(start, end, crossers)
-        crossing.update(e.key for e in crossers)
+        crossing.update(e.key for e in crossers if e.time_kind == "aggregate")
         overlapping.update((provider, run) for provider, run, _ in view["coverage"]["aggregate_detail_overlaps"])
         period = {"start_utc": datetime.fromtimestamp(start, timezone.utc).isoformat(),
                   "end_utc": datetime.fromtimestamp(end, timezone.utc).isoformat(),

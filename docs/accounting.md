@@ -13,7 +13,7 @@ passes. Intervals of one agent are unioned; distinct agents add up, the parent's
 a parent that only waits for its children adds nothing. Cost per agent-hour measures intensity, not
 efficiency per result: a slower agent can look cheaper per hour.
 
-There are two methods, and a comparison must use the same one in both periods:
+There are three methods, and a comparison must use the same one in both periods:
 
 - `--activity buckets`, the default: each timestamp occupies a 600-second UTC bucket. Buckets of
   one agent are unioned and those of different agents add up, clipped at the window's edges. **It
@@ -22,6 +22,9 @@ There are two methods, and a comparison must use the same one in both periods:
 - `--activity observed`: only intervals marked `activity_basis: "own"` in `normalized` input. They
   must measure the agent's own activity; parent durations that include waiting for children are
   not imported, and a session's wall-clock span is not read as activity.
+- `--activity recorded`: the times in the logs of Claude Code and Codex, explained below, and the
+  same `own` intervals. On the same work it usually gives fewer hours than the blocks, so cost and
+  tokens per agent-hour are higher: do not compare a figure of one method with one of the other.
 
 A GLM `report.json` or a stream's final `modelUsage` gives token totals but no agent-hours. The
 total and the rates that depend on it are then `null`, and the known subtotal stays available.
@@ -33,6 +36,44 @@ hours and parallelism blank, while known activity subtotals remain visible.
 
 Groups by model, provider, role or repository can share one agent's bucket, so the global summary
 is computed separately; `group_activity_totals_are_additive` says whether the rows may be added.
+
+### Hours from recorded times
+
+With `--activity recorded` each answer counts from the prompt or tool result it replies to until its
+last block, or until the results of the tools it called. Each moment of an agent is in one figure
+only, the first of these that holds it:
+
+| In JSON | What it holds |
+| --- | --- |
+| `agent_hours` | Active hours: the two figures below together. `null` when the total is withheld; `known_agent_hours` stays. |
+| `recorded_agent_hours` | The part that comes from recorded times. |
+| `bucketed_agent_hours` | The part that is **estimated**: `bucketed_events` events have no recorded times, for example because their logs were deleted before this version read them, and count as blocks. |
+| `shell_wait_agent_hours` | Not active: commands that sleep or poll until something else ends (`sleep`, `tail --pid`, `gh run watch`). |
+| `unclear_agent_hours` | Not active: what a tool took beyond its first 10 minutes. |
+
+When `agent_hours` is `null`, each of the other figures is only the known part too, and the text says
+"known" beside it.
+
+An answer dated outside the dates of a report, or of a period of a `series`, gives the part of its hours
+that is inside them. Its tokens and cost do not count there, so cost per agent-hour comes out lower.
+A row with **0 events** holds only such answers: they worked, slept or ran a tool inside the dates.
+
+Time between turns, waits for other agents and the wait for the reply to a question are in none of them. These
+hours have limits:
+
+- **A slow tool looks like a person who has not answered.** The logs do not record how long an
+  approval took. So a tool counts for 10 minutes at most: tests of 30 minutes count 10, with 20
+  unclear, and an approval given after 5 minutes counts those 5.
+- **One `sleep` makes its whole command a wait.** `sleep 3; run-tests` counts no test time. Tests that
+  run in the background while the agent sleeps count as waiting; the same tests in the foreground
+  count as active.
+- A wait inside a script, or a `wait` of Codex for a running cell, counts as active.
+- A computer that was suspended can add up to one hour to an answer and 10 minutes to a tool.
+- The days of a `series` add up to the whole, except where midnight falls inside a block, as in zones at
+  45 minutes past the hour. The block then counts only in the day of its event. In the other day, a wait
+  or an unclear rest that it covered counts as such, so those figures can add up to more than the whole.
+- `group_activity_totals_are_additive` speaks of `agent_hours` only: the other figures of the groups
+  can add up to more than the summary's when an agent works in several groups.
 
 ## Copies of one Claude response
 

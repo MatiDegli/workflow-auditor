@@ -19,7 +19,7 @@ from .acknowledgments import parse_acknowledgments
 from .labels import read_labels
 from .model import timestamp
 from .overview import may_hold_logs, missing_line, not_read, not_registered, one_at_a_time, say, started_as, week
-from .present import acknowledged_count, text_compare, text_report, text_series, unknown_usage, zstd_note
+from .present import acknowledged_count, period_rows, recorded_words, text_compare, text_report, text_series, unknown_usage, zstd_note
 from .status_words import explain, report_pointer, series_status
 from .query import UNPRICED_REASONS, Selection, category_breakdown, compare_periods, context_sizes, report, run_ranking, series
 from .store import Store
@@ -76,6 +76,10 @@ def markdown(result: dict, options: tuple[str, ...] = ("--db",), explained: bool
     def status_bullets():
         # Model names come from the logs, so they are escaped; the other words are ours.
         return [f"- {sentence} {action}".rstrip() for sentence, action in explain(result, acknowledgment_text)]
+
+    def recorded(activities, rows=()):
+        words = recorded_words(activities, rows, display)
+        return ["", *(f"- {line}" for line in words)] if words else []
 
     pointer = report_pointer(options) if result.get("status") == "partial" else ""
 
@@ -159,7 +163,7 @@ def markdown(result: dict, options: tuple[str, ...] = ("--db",), explained: bool
             lines.append("")
         if not result["rankings"]:
             lines += ["No priced run in this selection.", ""]
-        return "\n".join(lines + [result["interpretation"]]) + "\n"
+        return "\n".join(lines + [result["interpretation"], *recorded([result.get("activity", {})])]) + "\n"
     if result.get("schema") == "workflow_auditor.context.v1":
         def count(n, thing):
             return f"{n} {thing}{'' if n == 1 else 's'}"
@@ -272,6 +276,7 @@ def markdown(result: dict, options: tuple[str, ...] = ("--db",), explained: bool
             lines[4:4] = [f"Source issues outside the dates: {outside}.", ""]
         if worst:
             lines[4:4] = [f"Status: {worst[0]}, in {worst[1]}.", "", *status_bullets(), ""]
+        lines += recorded([p["summary"]["activity"] for p in result["periods"]], period_rows(result["periods"]))
         lines += ["", "`*` marks a period clipped to the range.",
                   "For field-level coverage and provenance, use the JSON series report."]
         if acknowledged:
@@ -293,7 +298,8 @@ def markdown(result: dict, options: tuple[str, ...] = ("--db",), explained: bool
              f"UTC window: [{result['selection']['since_utc']}, {result['selection']['until_exclusive_utc']}). Unbounded endpoints are null.", "",
              f"Activity method: {hours['method']}. Parallel agents add to agent-hours.",
              f"Agent-hours: {display(hours['agent_hours'])}; known subtotal: {hours['known_agent_hours']:.6f}.",
-             f"Project activity hours: {display(hours['project_active_hours'])}; parallelism: {display(hours['parallelism'])}.", "",
+             f"Project activity hours: {display(hours['project_active_hours'])}; parallelism: {display(hours['parallelism'])}.",
+             *recorded([hours], result["groups"]), "",
              "| Group | Events | Agent-hours | Input tokens | Output tokens | List estimate | List estimate / agent-hour |",
              "| --- | ---: | ---: | ---: | ---: | --- | --- |"]
     if acknowledged:
@@ -591,7 +597,9 @@ def main(argv: list[str] | None = None) -> int:
         if command not in ("runs", "context", "categories"):
             sub.add_argument("--group-by", default="" if command == "series" else "repo,provider,role",
                              help="Comma-separated: repo,provider,role,agent,model,client,run,label (label needs --labels)")
-        sub.add_argument("--activity", choices=("buckets", "observed"), default="buckets")
+        sub.add_argument("--activity", choices=("buckets", "observed", "recorded"), default="buckets",
+                         help="How agent-hours are counted: 10-minute blocks (default), only the intervals that normalized input gives, "
+                              "or the recorded times of each answer and its tools")
         sub.add_argument("--bucket-seconds", type=int, default=600)
         sub.add_argument("--prices", help="Revalue with another dated price book: a file, in-force, or the name of a shipped book")
         sub.add_argument("--format", choices=("json", "markdown") if command in ("runs", "context", "categories") else ("json", "markdown", "text", "auto"),
