@@ -5,6 +5,7 @@ from collections import Counter
 from collections.abc import Callable, Iterable
 from datetime import datetime, timezone
 from decimal import Decimal
+from itertools import pairwise
 from pathlib import Path
 import argparse
 import json
@@ -24,13 +25,15 @@ from .quota_readings import COPIED, MARGIN, QuotaReadings
 from .store import Store
 
 DAY, WEEK = 86400, 10080  # Seconds, and minutes as the providers give them.
+JITTER = 60  # Seconds: the reset of one window was seen to move by up to 6.
 FALL = 2  # Points: parallel sessions report up to 1 point late, so a smaller fall says nothing.
 LEAST = 10  # Percent used below which a run-out date jumps too much to be shown.
 NEAR = 3  # Points between the readings on both sides of a day ago: with more, the use of the last 24 hours is a guess.
 TRIES = 50  # Sessions that --live opens to find a window of a day or more of Codex's own limit.
 SHOWN, UNPRICED = 5, 3  # Names in a line of the shares, and models without a price.
 PATIENCE = 3  # Seconds of work before a word about it.
-TIMES = {"as_of", "since", "until", "at", "starts", "resets", "fell_at", "window_average", "last_24_hours", "topped_up_at"}
+TIMES = {"as_of", "since", "until", "at", "starts", "resets", "fell_at", "window_average", "last_24_hours", "topped_up_at",
+         "used_up_at", "other_window_from"}
 NAMES = {"openai": "Codex", "anthropic": "Claude Code"}
 # The sources that the reports choose. A fork repeats its parent's readings, dated at its own start: they would make
 # an old percentage look new. For speed, most sources are neither left out nor forks, and only those with readings are looked at.
@@ -41,16 +44,75 @@ OWN = f"""(source_id NOT IN (SELECT id FROM sources WHERE id IN (SELECT source_i
      AND at>:copied+(SELECT at FROM quota WHERE source_id=q.source_id AND n=0))"""
 
 
-def limits(rows: Iterable[tuple], now: float) -> list[dict]:
+def limits(rows: Iterable[tuple], now: float, accounts: dict[str, int] | None = None) -> list[dict]:
     """What is known at `now` of each limit, from the readings `(at, provider, limit, minutes, used, resets_at,
     balance, source)` of any provider. Times are epoch seconds; `source` may name its session after a colon.
-    A limit is left out from one window after its reset."""
+    A limit is left out from one window after its reset. `accounts` gives the number of the account of a source, when
+    there are several: then each one with an open window has its own entry."""
+    found = []
+    for (provider, name, minutes), group in by_limit(rows, now).items():
+        for number, own, of in _by_account(group, accounts, now) if accounts and provider == "openai" else [(None, group, {})]:
+            if now < own[-1][5] + minutes * 60:
+                found.append((_limit(name, own, now), number, of))
+    for limit, number, of in found if any(number for _, number, _ in found) else ():
+        if of:
+            limit["account"] = number
+            for other in limit["other_windows"]:
+                other["account"] = next((n for end, n in of.items() if abs(end - other["resets"]) <= MARGIN), None)
+    return [limit for limit, _, _ in found]
+
+
+def _by_account(group: list[tuple], accounts: dict[str, int], now: float) -> list[tuple]:
+    """Of one limit: each account to show, its readings, and the account of every window by its reset. Those are the
+    account of the newest reading, with the windows of no known account beside it, and any other with an open window."""
+    windows = by_window(group)
+    of = {end: account_of(own, accounts) for end, own in windows.items()}
+    newest = next(of[end] for end, own in windows.items() if own[-1] is group[-1])
+    shown = {newest} | {number for end, number in of.items() if number and end > now}
+    result = []
+    for number in sorted(shown, key=lambda n: (n is None, n)):
+        rows = {id(r) for end, own in windows.items() if of[end] == number or number == newest and of[end] is None for r in own}
+        result.append((number, [r for r in group if id(r) in rows], of))
+    return result
+
+
+def by_window(group: list[tuple]) -> dict[float, list[tuple]]:
+    """The readings of one limit, given by time, under the newest reset read of each window."""
+    ends: dict[float, float] = {}  # The window that each reset read belongs to.
+    own: dict[float, list[tuple]] = {}
+    for row in reversed(group):
+        if row[5] not in ends:
+            ends[row[5]] = next((end for end in own if abs(row[5] - end) <= MARGIN), row[5])
+        own.setdefault(ends[row[5]], []).append(row)
+    return {part[-1][5]: part for those in own.values() for part in _apart(those[::-1])}
+
+
+def _apart(own: list[tuple]) -> list[list[tuple]]:
+    """Windows can end within MARGIN of each other. They are two when the readings go from one reset to the other,
+    back, and again to the other; the reset of one window can drift, but does not go back. Each part is looked at
+    again, for a third one: it has fewer resets than the whole, so this ends."""
+    logged = [r for r in own if r[7] != "typed"]
+    gap, middle = max(((b - a, (a + b) / 2) for a, b in pairwise(sorted({r[5] for r in logged}))), default=(0, 0))
+    if gap <= JITTER or sum(a != b for a, b in pairwise(r[5] > middle for r in logged)) < 3:
+        return [own]
+    low, high = [r for r in own if r[5] <= middle], [r for r in own if r[5] > middle]
+    return [part for half in (low, high) for part in _apart(half)]
+
+
+def account_of(own: list[tuple], accounts: dict[str, int]) -> int | None:
+    """The account of most of a window's readings above 0%. Some can be of another: a session goes on after the person
+    changes the account, and only the one that created it is known."""
+    votes = Counter(accounts[r[7]] for r in own if r[4] > 0 and r[7] in accounts).most_common(2)
+    return votes[0][0] if votes and (len(votes) == 1 or votes[0][1] > votes[1][1]) else None
+
+
+def by_limit(rows: Iterable[tuple], now: float) -> dict[tuple, list[tuple]]:
+    """The readings until `now` by `(provider, limit, minutes)`, in the order to show them; each limit's by time."""
     groups: dict[tuple, list[tuple]] = {}
     for row in sorted((r for r in rows if r[0] <= now), key=lambda r: r[0]):  # Of one second, the last one given wins.
         name = row[2] or ("codex" if row[1] == "openai" else None)  # Older Codex versions do not name it.
         groups.setdefault((row[1], name, row[3]), []).append(row)
-    return [_limit(key[1], groups[key], now) for key in sorted(groups, key=lambda k: (k[0], k[1] or "", -k[2]))
-            if now < groups[key][-1][5] + key[2] * 60]
+    return {key: groups[key] for key in sorted(groups, key=lambda k: (k[0], k[1] or "", -k[2]))}
 
 
 def _believed(own: list[tuple]) -> list[tuple]:
@@ -133,8 +195,9 @@ def _credits(own: list[tuple], fell: float | None) -> dict | None:
             "at_least_spent": format(spent, "f") if spent > 0 and topped is None and fell is None else None}
 
 
-def stored(store: Store, now: float) -> list[tuple]:
-    """Codex's readings in the database: of each limit, those that its newest window can hold."""
+def stored(store: Store, now: float, past: bool = False) -> tuple[list[tuple], dict[str, int]]:
+    """Codex's readings in the database: of each limit, those that its newest window can hold; with `past`, all those
+    of the weekly limits. And the number of the account of each source, by its first reading, when several are known."""
     try:
         if not store.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='quota'").fetchone():
             raise ValueError("This database holds no readings of the limits: the version that wrote it did not store "
@@ -143,12 +206,18 @@ def stored(store: Store, now: float) -> list[tuple]:
         rows, wanted = [], {"now": now, "active": active, "copied": COPIED}
         newest = f"SELECT limit_id,minutes,max(at) FROM quota q WHERE at<=:now AND {OWN} GROUP BY 1,2"
         for name, minutes, last in store.db.execute(newest, wanted).fetchall():
+            if past and minutes != WEEK:
+                continue
             rows += store.db.execute(
                 "SELECT at,'openai',limit_id,minutes,used,resets_at,balance,'codex_log:'||source_id "
                 "FROM quota q WHERE at BETWEEN :since AND :now AND minutes=:minutes AND limit_id IS :name "
                 f"AND {OWN} ORDER BY at,source_id,n",
-                {**wanted, "name": name, "minutes": minutes, "since": last - minutes * 60})
-        return rows
+                {**wanted, "name": name, "minutes": minutes, "since": 0 if past else last - minutes * 60})
+        known = store.db.execute(
+            "SELECT first,json_extract(detail,'$.account') account,'codex_log:'||id FROM sources JOIN (SELECT source_id,min(at) first "
+            f"FROM quota q WHERE at<=:now AND {OWN} GROUP BY 1) ON id=source_id WHERE account IS NOT NULL ORDER BY 1,2", wanted).fetchall()
+        numbers = {account: n for n, account in enumerate(dict.fromkeys(account for _, account, _ in known), 1)}
+        return rows, {source: numbers[account] for _, account, source in known} if len(numbers) > 1 else {}
     except sqlite3.DatabaseError as exc:
         raise ValueError(f"Cannot read the readings of the limits in this database: {exc}") from exc
 
@@ -292,6 +361,18 @@ def is_old(limit: dict, now: float) -> bool:
     return now - limit["reading"]["at"] > limit["window_minutes"] * 6
 
 
+def day(moment: float) -> str:
+    local = datetime.fromtimestamp(moment).astimezone()
+    return f"{local:%a} {local.day} {local:%b %H:%M}"
+
+
+def called(limit: dict, accounts: bool) -> str:
+    """`accounts`: whether the account of some limit shown is known."""
+    number = limit["account"] if accounts and limit["provider"] == "openai" else None
+    return (NAMES.get(limit["provider"], limit["provider"]) + (f" ({limit['limit']})" if limit["limit"] not in (None, "codex") else "")
+            + (f", account {number}" if number else ", account not recorded" if accounts and limit["provider"] == "openai" else ""))
+
+
 def to_hour(moment: float) -> float:
     return (moment + 1800) // 3600 * 3600
 
@@ -310,7 +391,9 @@ def credit_words(limit: dict, now: float, day: Callable[[float], str], ago: str 
 
 
 def other_words(limit: dict, other: dict, day: Callable[[float], str]) -> str:
-    return (f"{other['used_percent']:.0f}%, resets {day(other['resets'])}; another account, or a limit that was reset early"
+    return (f"{other['used_percent']:.0f}%, resets {day(other['resets'])}; "
+            + ("probably reset early: sessions of the same account" if limit.get("account") and other["account"] == limit["account"]
+               else "another account, or a limit that was reset early")
             + (", or a reset typed wrong" if "typed" in (limit["reading"]["source"], other["source"]) else ""))
 
 
@@ -341,10 +424,6 @@ def shares_text(used: dict) -> list[tuple[str, str]]:
 
 def text(found: list[dict], now: float, margin: float | None = None) -> str:
     """In the time zone of the machine."""
-    def day(moment: float) -> str:
-        local = datetime.fromtimestamp(moment).astimezone()
-        return f"{local:%a} {local.day} {local:%b %H:%M}"
-
     def pace(points: float) -> str:
         size = f"{abs(points):.0f}"
         return "on an even pace" if size == "0" else f"{size} point{'s' * (size != '1')} {'above' if points > 0 else 'below'} an even pace"
@@ -365,9 +444,7 @@ def text(found: list[dict], now: float, margin: float | None = None) -> str:
         used = f"{reading['used_percent']:.0f}% used"
         dated = used + (f" {span(age)} ago" if is_old(limit, now) else "")
         size, unit = next((minutes / n, u) for n, u in ((1440, "day"), (60, "hour"), (1, "minute")) if minutes % n == 0 or n == 1)
-        name = NAMES.get(limit["provider"], limit["provider"])
-        name += f" ({limit['limit']})" if limit["limit"] not in (None, "codex") else ""
-        head = f"{name}, " + ("weekly limit" if minutes == WEEK else f"{size:g} {unit}{'s' * (size != 1)}")
+        head = f"{called(limit, "account" in limit)}, " + ("weekly limit" if minutes == WEEK else f"{size:g} {unit}{'s' * (size != 1)}")
         read, window = f"  read {span(age)} ago", f"window {day(limit['starts'])} to {day(resets)}"
         if limit["state"] == "reset":
             line(head, f"reset {day(limit['starts'] if resets > now else resets)}; used since: unknown")
@@ -410,14 +487,19 @@ def text(found: list[dict], now: float, margin: float | None = None) -> str:
     if not found:
         lines.append("Every window that was read ended long ago; used since: unknown.")
     logged = "; the shares cover only the logs read here" if shown else ""
+    if any("account" in limit and limit.get("used_by") for limit in found):
+        logged += ", of all accounts"
     return "\n".join([*lines, f"A percentage covers the whole account, other machines and chat included{logged}.", ""])
 
 
 def options(command: argparse.ArgumentParser, db_help: str) -> None:
     command.add_argument("--provider", choices=PROVIDERS, help="Only the limits of this one: openai is Codex, anthropic is Claude Code")
+    command.add_argument("--p", dest="provider", choices=PROVIDERS, help=argparse.SUPPRESS)  # As before --past, which also begins so.
     command.add_argument("--format", choices=("text", "json"), default="text")
     command.add_argument("--db", type=Path, help=db_help + ". Only Codex's readings come from it: those of note-quota "
                          "are yours, and are read from the tool's folder whichever database this names")
+    command.add_argument("--past", type=int, nargs="?", const=4, metavar="N", help="Instead, the last N windows of each "
+                         "weekly limit that ended (4 when N is left out), and how much was left at most")
     command.add_argument("--live", action="store_true", help="Read Codex's newest session files, not the database; without a reading, exit 2")
     command.add_argument("--sessions", type=Path, help="With --live: where the session files are (default: $CODEX_HOME/sessions, or ~/.codex/sessions)")
     command.add_argument("--margin", type=float, help="With --live: exit 1 when a window of a day or more is used up, or now "
@@ -443,24 +525,24 @@ def recorded_notes(trouble: list[str]) -> list[tuple]:
     return notes
 
 
-def readable(store: Store, now: float) -> tuple[list[dict], bool]:
+def readable(store: Store, now: float, by_account: bool) -> tuple[list[dict], bool]:
     """The limits of the database and of `note-quota`, for a report that shows them beside its own figures, and whether
     all the notes were read. Whatever fails is a line on stderr: the report is what was asked for."""
-    rows, trouble = [], []
+    rows, accounts, trouble = [], {}, []
     try:
-        rows = stored(store, now)
+        rows, accounts = stored(store, now)
     except ValueError as exc:
         aside(f"Codex's limits are not shown: {exc}")
     notes = recorded_notes(trouble)
     for words in trouble:
         aside(words)
-    return limits(rows + notes, now), not trouble
+    return limits(rows + notes, now, accounts if by_account else None), not trouble
 
 
 def for_page(store: Store, now: float, words: Callable[[dict, float], dict | None]) -> list[tuple]:
     """The same for `html`, each with its `words`. No reading may stop the page: its other figures do not need them."""
     try:
-        found = readable(store, now)[0]
+        found = readable(store, now, by_account=False)[0]  # Its cards do not tell accounts apart.
         json.dumps(plain(found), allow_nan=False)  # What `quota` could not print, the page cannot show.
         return [(limit, words(limit, now)) for limit in found]
     except (*SHAPE_ERRORS, ArithmeticError, OSError, sqlite3.Error) as exc:
@@ -471,30 +553,40 @@ def for_page(store: Store, now: float, words: Callable[[dict, float], dict | Non
 def weekly_lines(store: Store, claude: bool, now: float) -> list[str]:
     """For the command without arguments: a line for each weekly limit, and how to record Claude's when it has use and
     no reading."""
-    found, whole = readable(store, now)
+    found, whole = readable(store, now, by_account=True)
     lines = [text([limit], now).partition("\n")[0] for limit in found if limit["window_minutes"] == WEEK]
     if claude and whole and not any(l["provider"] == "anthropic" for l in found):
         lines.append(f"Claude Code does not log its percentage; `{started_as()} note-quota --help` shows how to record it")
     return lines
 
 
-def recorded(args: argparse.Namespace, store: Store | None, trouble: list[str], now: float) -> int:
-    """The limits of the database and those of `note-quota`, together. `trouble` holds what could not be read so far:
-    it is said on stderr, and is an error only when no limit is left to show."""
-    rows = []
+def known(args: argparse.Namespace, store: Store | None, trouble: list[str], now: float, find: Callable) -> list[dict]:
+    """What `find` makes of the readings of the database and those of `note-quota`, together. `trouble` holds what could
+    not be read so far: it is an error only when nothing is left to show."""
+    rows, accounts = [], {}
     if store and args.provider in (None, "openai"):
         try:
-            rows = stored(store, now)
+            rows, accounts = stored(store, now, args.past is not None)
         except ValueError as exc:
             trouble.append(str(exc))
     codex = len(trouble)
     notes = recorded_notes(trouble)
     if trouble and len(trouble) == codex and not notes:
         trouble.append(f"to record a limit yourself, see `{started_as()} note-quota --help`")
-    found = limits([r for r in rows + notes if args.provider in (None, r[1])], now)
+    found = find([r for r in rows + notes if args.provider in (None, r[1])], now, accounts)
     if trouble and not found:
         raise ValueError("; ".join(trouble))
     trouble[:codex] = [f"Codex's limits are not shown: {words}" for words in trouble[:codex]]
+    return found
+
+
+def tell(trouble: list[str]) -> None:
+    if sys.stderr:  # None when it is closed, and print would then use stdout.
+        print(*trouble, sep="\n", end="\n" * bool(trouble), file=sys.stderr)
+
+
+def recorded(args: argparse.Namespace, store: Store | None, trouble: list[str], now: float) -> int:
+    found = known(args, store, trouble, now, limits)
     if store:
         add_shares(store, found)
     if found or args.format == "json":
@@ -503,12 +595,13 @@ def recorded(args: argparse.Namespace, store: Store | None, trouble: list[str], 
         print(f"No reading of a current limit{' of ' + args.provider if args.provider else ''} here. Codex writes its own in its logs as it "
               f"works on a ChatGPT plan, and `{started_as()} ingest` reads the new logs; `{started_as()} note-quota --help` shows how to "
               "record any other.")
-    if sys.stderr:  # None when it is closed, and print would then use stdout.
-        print(*trouble, sep="\n", end="\n" * bool(trouble), file=sys.stderr)
+    tell(trouble)
     return 0
 
 
 def live(args: argparse.Namespace, usual: str, now: float) -> int:
+    if args.past is not None:
+        raise ValueError("--past reads the database and what note-quota recorded: leave out --live, --sessions and --margin")
     if not args.live:
         raise ValueError("--sessions and --margin go with --live")
     if args.db or args.provider not in (None, "openai"):

@@ -16,7 +16,7 @@ import sys
 import time
 
 from .adapters import UNATTRIBUTED, ingest, local_path, path_key, validate_config
-from . import __url__, __version__, folder, progress, quota, quota_notes
+from . import __url__, __version__, folder, progress, quota, quota_notes, quota_past
 from .acknowledgments import parse_acknowledgments
 from .labels import read_labels
 from .model import UNMARKED, timestamp
@@ -715,7 +715,7 @@ def main(argv: list[str] | None = None) -> int:
                     trouble.append(str(exc))
                 elif os.path.lexists(folder.database()):  # Of the others it holds no reading, only what used the limits.
                     say(f"What used the limits is not shown: {exc}")
-            code = quota.recorded(args, store, trouble, time.time())
+            code = (quota if args.past is None else quota_past).recorded(args, store, trouble, time.time())
             name_database(db if store and not args.db else None)
             return code
         else:

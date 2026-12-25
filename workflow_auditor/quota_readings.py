@@ -1,6 +1,7 @@
 """What a Codex rollout says of the account's limits. Only capture: any edit here reads every file again."""
 from __future__ import annotations
 
+import hashlib
 import re
 
 NAME = re.compile(r"[a-z]{1,20}[0-9]{0,3}(?:_[a-z]{1,20}[0-9]{0,3}|_[0-9]{1,3}){0,4}")  # Words, never a key or a token.
@@ -57,6 +58,14 @@ class QuotaReadings:
                 or kept[0] <= self.start + COPIED < at):  # Else a fork's own reading would hide behind a copied one.
             self.kept[place] = kept = row
         self.windows[window] = [kept, entry, known if balance is None else entry]
+
+    @staticmethod
+    def account(meta: object) -> str | None:
+        """A short hash of the account that created a session, which only tells accounts apart; the id is never kept."""
+        found = meta.get("creator_account_id") if isinstance(meta, dict) else None  # Since version 0.163.0 of the CLI.
+        if not (found and isinstance(found, str)):
+            return None
+        return hashlib.sha256(b"workflow-auditor codex account " + found.encode("utf-8", "backslashreplace")).hexdigest()[:12]
 
     def rows(self) -> list[tuple]:
         """In the order of the file."""

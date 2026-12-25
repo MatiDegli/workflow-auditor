@@ -16,7 +16,7 @@ Commands are written as `python3 audit.py ...`, which runs from a checkout. With
 | `runs` | The runs with the highest list estimate |
 | `context` | How large the requests are |
 | `categories` | The list estimate split into fresh input, cache and output |
-| `quota` | How much of each limit is used, at what pace, and what used it |
+| `quota` | How much of each limit is used, at what pace, and what used it; `--past`: what past weeks left |
 | `note-quota` | Records how much of a limit is used, typed or from Claude Code's status line |
 
 ## One command
@@ -359,11 +359,88 @@ Write your own percentage and next reset: a time that has passed, or is more tha
   run-out date for that window. A wrong percentage goes away when you type the right one within 10 minutes, or
   when the readings before and after it agree without it. If its reset is more than 10 minutes away from the other one, `quota` shows the
   older reading as "also seen".
+- **Several Codex accounts.** When the logs tell of more than one, `quota` shows each one that has an open window on its own, as
+  "Codex, account 1" and "Codex, account 2", numbered by their first reading in the database. What used Codex is still
+  the logged use of all of them. [How accounts are told apart](#several-codex-accounts). The page of `html` has one card.
 - **After a reset** the use is unknown until the next reading. Claude's weekly limit moves on to its next week.
   One window after the reset, the limit is no longer shown.
 - **What cannot be read**, such as a damaged row, is said on stderr, and the rest is shown. `quota` exits 2 only
   when something could not be read and no limit is left to show, or when the file that `--db` names cannot be opened as a database.
 - In JSON, `source` is `codex_log`, `typed` or `status_line`.
+
+### What past weeks left unused
+
+`quota --past` shows the weekly windows that ended instead: the last 4 of each limit, or `--past N`. An invented example:
+
+```text
+Claude Code, weekly windows that ended
+  Sat 19 Dec 13:00 to Sat 26 Dec 13:00  40% used: at most 60% was left
+    last read            38 h before the reset
+    fell                 from 55% to 25% on Mon 21 Dec 05:00
+Codex, weekly windows that ended
+  Sat 19 Dec 23:00 to Sat 26 Dec 23:00  64% used: at most 36% was left
+    last read            31 h before the reset
+  Wed 16 Dec 17:00 to Wed 23 Dec 17:00  read 35%; another began 19 Dec 23:00
+  Thu 10 Dec 19:00 to Thu 17 Dec 19:00  read 90%; another began 16 Dec 17:00
+  Sun 29 Nov 03:00 to Thu 10 Dec 19:00  no use read: what was left is unknown
+  Sun 22 Nov 03:00 to Sun 29 Nov 03:00  100% used: nothing was left
+    used up              by Fri 27 Nov 01:00, 2 days before the reset
+Another window before the reset means a reset given early or another account:
+what was left is then unknown.
+A fall means a reset given early, another account or an old value from an idle
+session. The use before it is not counted.
+If a reset came early after the last reading, more was left.
+A percentage covers the whole account, other machines and chat included.
+```
+
+- **"At most"**: the use after the last reading is not known, so less may have been left. An estimate is never given.
+  It is false in one case: the provider gave a reset early after the last reading, and nothing was read again. Then more was left.
+  The use is rounded down and what was left is rounded up, so `quota` can show 1 point more for the same reading.
+- **"Another began"**: another window of the same limit began before this one's reset. The provider gave a reset
+  early, or you used another account. The percentage is the last one read, perhaps days before, and nothing can be said of
+  what was left, so no figure is given. "Rose after that" says that this window was still in use then.
+  With [several accounts](#several-codex-accounts) known it says which: "probably reset" when sessions of the same account
+  began the other window, so its limit was probably reset early, and "account 2 began" when sessions of another did.
+  In the second case this window was not cut short, so it has its figure if it was read again later, or was used up.
+- **"Fell"**: the percentage went down inside one window. The use before the fall is shown and not added. Of several
+  falls, one line gives their number, the first and the last. When nothing higher was read after the last fall, the line says
+  "read 40%" and not "40% used": the value can be an old one, from an idle session.
+- **"Jumped"**: after a fall, the percentage rose more than 2 points between two readings, to no more than it was before the
+  fall. That can be new use, or an old value: an idle Claude Code session keeps showing the one it had. What was left is
+  unknown until a later reading settles it: a small step up from there, one above all the others, a lower one or a typed one.
+  In Codex's logs only a jump back to the value before the fall counts, as only another account causes it.
+- **"No use read"**: at least a week passed between two windows without a percentage above 0. A window that was never
+  read above 0% is not listed. Claude Code's windows are known only from the first use of `note-quota`.
+- The 5-hour windows are left out, and `--past` does not go with `--live`, `--sessions` or `--margin`.
+- To see what used a past week, give its dates to `report --since --until --group-by repo`.
+- Windows of one limit can end within 10 minutes of each other. Two of them count as two only when the readings go from one
+  reset to the other, back, and again to the other, and the resets are more than a minute apart. A reset that only moves
+  a little, or drifts one way, is one window. One case is told wrong: a reset that moved by more than a minute, while an old
+  session goes on giving the one before it, counts as two windows.
+- In JSON (`workflow_auditor.quota_past.v1`), `left_percent_at_most` is null when nothing can be said of it: another window
+  began before the reset (`other_window_from`), or it jumped after a fall (`jumped_to`). `reading` has the time of the
+  last reading, and `hours_unread` its distance to the reset. `rose_after_other` is null when nothing was read before the
+  other window began. `falls` has at most 20 falls, the first and the last ones, and `falls_count` their number.
+  `sources` names those of all the readings, of the other window too.
+
+### Several Codex accounts
+
+Since version 0.163.0 of its CLI (2026-10-21), Codex writes in the first line of each session which account created it.
+`ingest` keeps only a short hash of that id, to tell accounts apart; never the id, a name or an address.
+The hash has no secret in it: whoever already knows an id can check whether it is in your database.
+After an update, the next `ingest` reads each log that still exists once and finds it.
+
+- A window belongs to the account of most of its readings above 0% that have one. Some can come from another: a session resumed
+  after you change the account keeps the one that created it. The reset, never the account, tells two windows apart.
+- The numbers follow the first reading of each account in the database, so they are not fixed: when `ingest` reads an older
+  log later, accounts 1 and 2 can change places.
+- With one account known in the whole database there is no number, and nothing changes.
+- A window of older sessions, of typed readings, or with as many readings of one account as of another is under
+  "account not recorded", when some other window shown has an account.
+- `--past N` gives N windows for each account. "No use of account 1 read" can hide use under "account not recorded".
+- In JSON, `account` is the number or null; `quota` without `--past` has it only for Codex and when several are known.
+  `other_window_account` is that of the window in `other_window_from`.
+- Claude Code, z.ai and `--live` tell of no account.
 
 ## List estimate by token category
 

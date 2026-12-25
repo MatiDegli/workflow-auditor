@@ -394,6 +394,7 @@ class Parsed:
     issues: list[dict]
     digest: str
     raw_lines: int
+    account: str | None = field(default=None, kw_only=True)  # Of Codex: a hash, see QuotaReadings.account().
     receipt: dict
     codex_copy: dict = field(default_factory=dict)  # A fork's parent, the lines its issues name, and the run of a file without rows.
     quota: list[tuple] = field(default_factory=list)  # Codex's readings of the account's limits.
@@ -848,7 +849,10 @@ def parse(path: Path, source: dict, config: dict, folder: Callable[[str | None],
     if (kind == "codex" and not events and isinstance(meta, dict) and isinstance(meta.get("forked_from_id"), str)
             and meta["forked_from_id"] != meta.get("id")):
         codex_copy["fork"] = True  # Its readings of the limits can be copied; `parent` is for the usage it may repeat.
-    return finish(events, issues, digest.hexdigest(), last_line)
+    parsed = finish(events, issues, digest.hexdigest(), last_line)
+    if kind == "codex" and meta_line == 1:  # A later one can be that of a fork's parent.
+        parsed.account = quota.account(meta)
+    return parsed
 
 
 def discover(source: dict) -> tuple[list[Path], list[dict], dict]:
@@ -1078,6 +1082,7 @@ def ingest(store: Store, config: dict, progress=None, full: bool = False) -> dic
                                                         if e.agent.endswith(":" + claude_file_agent(path)[1])}} if parsed.mark else {}),
                                           "membership_settings": membership_settings(source),
                                           "role_metadata": "sidecar agentType or explicit configuration", "bytes": before.st_size,
+                                          **({"account": parsed.account} if parsed.account else {}),
                                           "folders": folders.marks(own, parsed.receipt, source, config),
                                           **({"read": read} if read else {})}, primary, parsed.quota)
                     imported += 1
