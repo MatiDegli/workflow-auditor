@@ -217,9 +217,9 @@ class AcknowledgmentReportingTests(unittest.TestCase):
     def test_08_work_per_series(self):
         """Fault: series parses/loads/matches per period, outside the snapshot, or after label assignment."""
         self.parsed(); load, match, assign = query._load, query.match_acknowledgments, Labels.assign
-        def loading(store):
+        def loading(store, selection):
             self.assertTrue(store.db.in_transaction)
-            return load(store)
+            return load(store, selection)
         def matching(parsed, loaded):
             self.assertTrue(loader.call_args.args[0].db.in_transaction)
             self.assertEqual(assigner.call_count, 0)

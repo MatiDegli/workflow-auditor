@@ -94,6 +94,10 @@ Dates need an explicit zone: `2026-10-20T07:00:00-03:00` is `2026-10-20T10:00:00
 half-open, `[start, end)`. A detailed token record is placed at its own timestamp; tokens are never
 spread over minutes.
 
+A report with dates reads only the records it needs and counts the others, so a week takes less time and
+memory than all history; `--label` and `html` read everything. A damaged record stops the reports that read
+it: one outside the dates may be found only by a report without them.
+
 ```bash
 # Find the identifiers recorded in a period.
 python3 audit.py report --db data/my-workflow.sqlite --repo my-project \

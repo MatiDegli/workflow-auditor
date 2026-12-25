@@ -267,8 +267,8 @@ class AuditorTests(unittest.TestCase):
         self.put([event()]);self.store.set_import_state('running')
         original_events=self.store.events
         writer=Store(self.root/'accounting.sqlite')
-        def finish_after_read():
-            values=original_events()
+        def finish_after_read(*dates):
+            values=original_events(*dates)
             writer.set_import_state('complete')
             return values
         self.store.events=finish_after_read

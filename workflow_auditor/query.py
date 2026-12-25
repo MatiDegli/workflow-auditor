@@ -13,7 +13,7 @@ import re
 from .labels import UNLABELED, Labels
 from .acknowledgments import Acknowledgments, FIELDS, match_acknowledgments
 from .model import INFORMATIONAL, MISMATCH, Event, TOKEN_FIELDS, issue_touches, merge_intervals, money
-from .store import Store
+from .store import Store, Unread
 
 
 @dataclass(frozen=True)
@@ -58,7 +58,7 @@ def agent_matches(value: str | None, query: str) -> bool:
     return value is not None and (value == query or value.endswith(":" + query))
 
 
-def hierarchy(events: list[Event]) -> tuple[dict[str, set[str]], list[dict]]:
+def hierarchy(events: list[Event | Unread]) -> tuple[dict[str, set[str]], list[dict]]:
     children: dict[str, set[str]] = defaultdict(set)
     parents: dict[str, str | None] = {}
     issues = []
@@ -84,7 +84,7 @@ def hierarchy(events: list[Event]) -> tuple[dict[str, set[str]], list[dict]]:
     return children, issues
 
 
-def resolve_agents(events: list[Event], children: dict[str, set[str]], selection: Selection) -> set[str]:
+def resolve_agents(events: list[Event | Unread], children: dict[str, set[str]], selection: Selection) -> set[str]:
     agents: set[str] = set()
     if selection.agents:
         candidates = {e.agent for e in events if e.agent} | set(children)
@@ -99,7 +99,7 @@ def resolve_agents(events: list[Event], children: dict[str, set[str]], selection
     return agents
 
 
-def excluded(event: Event, selection: Selection, agents: set[str]) -> bool:
+def excluded(event: Event | Unread, selection: Selection, agents: set[str]) -> bool:
     return bool((selection.repos and event.repo not in selection.repos) or
                 (selection.providers and event.provider not in selection.providers) or
                 (selection.roles and event.role not in selection.roles) or
@@ -107,13 +107,15 @@ def excluded(event: Event, selection: Selection, agents: set[str]) -> bool:
                 (selection.agents and event.agent not in agents))
 
 
-def select(events: list[Event], selection: Selection, assignment=None, crossers=None) -> tuple[list[Event], dict, list[dict]]:
-    children, issues = hierarchy(events)
-    agents = resolve_agents(events, children, selection)
+def select(events: list[Event], selection: Selection, assignment=None, crossers=None, rest=Counter()) -> tuple[list[Event], dict, list[dict]]:
+    children, issues = hierarchy([*events, *rest])
+    agents = resolve_agents([*events, *rest], children, selection)
     if assignment is None and selection.labels is not None:
         assignment = selection.labels.assign(events)  # Once per event, on the deduplicated events.
     selected = []
     omitted = {"outside_window": 0, "unknown_time": 0, "aggregate_crosses_boundary": 0, "filters": 0}
+    for e, n in rest.items():  # Of Store.rest: known to be outside.
+        omitted["filters" if excluded(e, selection, agents) else "outside_window"] += n
     for e in events:
         if excluded(e, selection, agents) or (selection.label is not None and assignment.of(e) != selection.label):
             omitted["filters"] += 1
@@ -366,12 +368,12 @@ def report(store: Store, selection: Selection, price_book: dict | None = None,
 def _report(store: Store, selection: Selection, price_book: dict | None = None,
             acknowledgments: Acknowledgments | None = None, quotes: Quotes | None = None) -> dict:
     # quotes: those of another report on the same snapshot and book.
-    loaded = _load(store)
+    loaded = _load(store, selection)
     dispositions, matched = match_acknowledgments(acknowledgments, loaded) if acknowledgments is not None else ([], set())
     quotes = quotes or _quotes(price_book, loaded.config)
     assignment = selection.labels.assign(loaded.events) if selection.labels is not None else None
     crossers = []
-    selected, omitted, tree_issues = select(loaded.events, selection, assignment, crossers=crossers)
+    selected, omitted, tree_issues = select(loaded.events, selection, assignment, crossers=crossers, rest=loaded.rest)
     return _view(loaded, selection, quotes, selected, omitted, tree_issues,
                  revalued=price_book is not None, assignment=assignment, crossers=crossers,
                  acknowledgments=acknowledgments, dispositions=dispositions, matched=matched)
@@ -394,17 +396,21 @@ class _Loaded:
     inactive_history: list
     source_issue_origins: list[str] = field(default_factory=list)
     codex_history: dict = field(default_factory=dict)  # Coverage entries, only the non-empty ones.
+    rest: Counter[Unread] = field(default_factory=Counter)  # Events outside the dates, only counted.
 
 
-def _load(store: Store) -> _Loaded:
-    events, issues = store.events()
+def _load(store: Store, selection: Selection = Selection()) -> _Loaded:
+    """What a report of this selection needs. A report that looks at an event outside its dates, for more than what
+    Store.events() says, must load without them. With --label the events left out are counted by their label, so all are read."""
+    events, issues = store.events(*(None, None) if selection.label is not None else (selection.since, selection.until))
     conflicts = [i for i in issues if i["code"] not in INFORMATIONAL]
     reattributed = {i["event"] for i in issues if i["code"] == "copied_response_reattributed"}
     mismatched: dict[str, set[str]] = defaultdict(set)  # Response key -> its source files.
     for i in issues:
         if i["code"] == "speed_geo_mismatch":
             mismatched[i["event"]].update(i.get("sources", []))
-    sources = store.sources(widened=True)
+    every = store.sources(include_retired=True, widened=True)
+    sources = [s for s in every if s["status"] != "retired"]
     primary = [s for s in sources if s.get("primary", True)]
     from .retention import snapshot_problem
     config = store.config()
@@ -427,7 +433,7 @@ def _load(store: Store) -> _Loaded:
                  **({"restore_refused": s["membership_exclusion"]["restore_refused"]}
                     if s.get("membership_exclusion", {}).get("restore_refused") else {}),
                  "observations": store.db.execute("SELECT count(*) FROM observations WHERE source_id=?", (s["id"],)).fetchone()[0]}
-                for s in store.sources(include_retired=True) if s["status"] == "retired" and s["sha256"] is not None and s.get("primary", True)]
+                for s in every if s["status"] == "retired" and s["sha256"] is not None and s.get("primary", True)]
     source_issues, origins = [], []
     for s in primary:
         for issue in s.get("issues", []) + s.get("collection_issues", []) + ([{"code": problems[s["id"]]}] if s["id"] in problems else []):
@@ -440,7 +446,7 @@ def _load(store: Store) -> _Loaded:
                    [s for s in primary if s["status"] != "imported" and not (s["status"] == "rotated"
                     and s["id"] not in problems and not s.get("collection_issues"))], store.import_state(),
                    sorted(excluded, key=lambda s: (s["registration"], s["source_id"])), rotation if rotated or problems else {},
-                   store.inactive_registrations(), origins, store.codex_history["coverage"])
+                   store.inactive_registrations(), origins, store.codex_history["coverage"], store.rest)
 
 
 class _Settled(NamedTuple):
@@ -571,10 +577,10 @@ def run_ranking(store: Store, selection: Selection, price_book: dict | None = No
 
 
 def _run_ranking(store: Store, selection: Selection, price_book: dict | None, top: int) -> dict:
-    loaded = _load(store)
+    loaded = _load(store, selection)
     quotes = _quotes(price_book, loaded.config)
     crossers = []
-    selected, omitted, tree_issues = select(loaded.events, selection, None, crossers=crossers)
+    selected, omitted, tree_issues = select(loaded.events, selection, None, crossers=crossers, rest=loaded.rest)
 
     by_run = _view(loaded, replace(selection, group_by=("run",)), quotes, selected, omitted, tree_issues,
                    revalued=price_book is not None, crossers=crossers)
@@ -661,10 +667,10 @@ def context_sizes(store: Store, selection: Selection, price_book: dict | None = 
 
 
 def _context_sizes(store: Store, selection: Selection, price_book: dict | None, threshold: int) -> dict:
-    loaded = _load(store)
+    loaded = _load(store, selection)
     quotes = _quotes(price_book, loaded.config)
     crossers = []
-    selected, omitted, tree_issues = select(loaded.events, selection, None, crossers=crossers)
+    selected, omitted, tree_issues = select(loaded.events, selection, None, crossers=crossers, rest=loaded.rest)
     view = _view(loaded, replace(selection, group_by=()), quotes, selected, omitted, tree_issues,
                  revalued=price_book is not None, crossers=crossers)
     # A run held back as an aggregate beside its detailed requests is in none of the view's amounts, so in none here; its events, of either time kind, are counted.
@@ -752,10 +758,10 @@ BREAKDOWN_INTERPRETATION = ("Amounts are list estimates, not invoices.",
 
 def category_breakdown(store: Store, selection: Selection, price_book: dict | None = None) -> dict:
     with store.read_snapshot():
-        loaded = _load(store)
+        loaded = _load(store, selection)
         quotes = _quotes(price_book, loaded.config)
         crossers = []
-        selected, omitted, tree_issues = select(loaded.events, selection, None, crossers=crossers)
+        selected, omitted, tree_issues = select(loaded.events, selection, None, crossers=crossers, rest=loaded.rest)
         view = _view(loaded, replace(selection, group_by=()), quotes, selected, omitted, tree_issues,
                      revalued=price_book is not None, crossers=crossers)
         overlaps = {tuple(x) for x in view["coverage"]["aggregate_detail_overlaps"]}
@@ -896,12 +902,13 @@ class _Windows:
     """The events of one selection, ready to be cut into many periods."""
 
     def __init__(self, loaded: _Loaded, selection: Selection, assignment=None):
-        children, self.tree_issues = hierarchy(loaded.events)
-        agents = resolve_agents(loaded.events, children, selection)
+        children, self.tree_issues = hierarchy([*loaded.events, *loaded.rest])
+        agents = resolve_agents([*loaded.events, *loaded.rest], children, selection)
         # Period-independent filters run once; per period, point events come from one binary search
         # and only aggregates and untimed events are scanned. Labels are assigned once, then each
         # period groups within itself.
-        passing, self.omitted_filters = [], 0
+        passing, self.omitted_filters = [], sum(n for e, n in loaded.rest.items() if excluded(e, selection, agents))
+        self.outside = sum(loaded.rest.values()) - self.omitted_filters  # Of every period.
         for position, e in enumerate(loaded.events):
             if excluded(e, selection, agents) or (selection.label is not None and assignment.of(e) != selection.label):
                 self.omitted_filters += 1
@@ -916,7 +923,7 @@ class _Windows:
     def events(self, start: float, end: float, crossers=None) -> tuple[list[Event], dict]:
         lo, hi = bisect.bisect_left(self.times, start), bisect.bisect_left(self.times, end)
         chosen = list(self.timed[lo:hi])
-        omitted = {"outside_window": len(self.timed) - (hi - lo), "unknown_time": self.unknown,
+        omitted = {"outside_window": self.outside + len(self.timed) - (hi - lo), "unknown_time": self.unknown,
                    "aggregate_crosses_boundary": 0, "filters": self.omitted_filters}
         for position, e in self.rest:
             if e.time_kind == "point":
@@ -954,7 +961,7 @@ def _series(store: Store, selection: Selection, every: str, tz: str | None, pric
     kind, step = parse_every(every)
     zone = parse_zone(tz)
     windows = period_windows(kind, step, zone, selection.since, selection.until)
-    loaded = _load(store)
+    loaded = _load(store, selection)
     dispositions, matched = match_acknowledgments(acknowledgments, loaded) if acknowledgments is not None else ([], set())
     quotes = _quotes(price_book, loaded.config)
     assignment = selection.labels.assign(loaded.events) if selection.labels is not None else None

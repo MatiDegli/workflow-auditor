@@ -4,7 +4,7 @@ from collections import Counter, defaultdict
 from contextlib import closing, contextmanager
 from dataclasses import MISSING
 from pathlib import Path
-from typing import Callable
+from typing import Callable, NamedTuple
 import hashlib
 import json
 import math
@@ -47,6 +47,16 @@ SCOPE = ("client", "provider", "provider_basis", "model", "repo", "run", "agent"
 USUAL = {**{name: None if field.default is MISSING else field.default for name, field in Event.__dataclass_fields__.items()
             if name not in COPY_KEYS}, "time_kind": "point"}
 UNUSUAL = {name: usual for name, usual in USUAL.items() if name not in (*SCOPE, "key", "at", "tokens")}
+
+
+class Unread(NamedTuple):
+    """What a report still needs of the events it only counts: their number by these fields, named as in Event."""
+    repo: str
+    provider: str
+    role: str
+    model: str
+    agent: str | None
+    parent: str | None
 
 
 def plain_time(value: object) -> bool:
@@ -103,7 +113,8 @@ class Store:
         self._snapshot_events = None
         self._widened: dict[str, list[dict]] = {}  # By source, its issues as events() widened them.
         self._group: list | None = None  # Inside grouped(), the writes that wait for flush().
-        self.codex_history: dict = {"issues": [], "coverage": {}}  # Filled by events().
+        self.codex_history: dict = {"issues": [], "coverage": {}}  # Filled by events(), as `rest`.
+        self.rest: Counter[Unread] = Counter()
         path = Path(path)
         existing = path.exists()
         if readonly and not existing:
@@ -581,9 +592,30 @@ class Store:
                                (key, key + ":", key + ";"))
         return sorted({paths[s] for s, stored, more in rows if s in paths and json.loads(more or "{}").get("key", stored) == key})
 
-    def events(self) -> tuple[list[Event], list[dict]]:
-        if self._snapshot_active and self._snapshot_events is not None:
-            return self._snapshot_events
+    def _together(self, scopes: dict[tuple[str, int], dict], kinds: dict) -> tuple[set, set] | tuple[None, None]:
+        """The keys that several rows can hold and the agents with several parents: such rows are read with any
+        dates, since each can change what the others give. Files that no report counts (not in `kinds`) add some, which only
+        reads more. None and None when a row is still the payload of an earlier version: what it holds is not known unread."""
+        keys = {key for key, in self.db.execute("SELECT event_key FROM observations GROUP BY event_key HAVING count(*)>1")}
+        for source_id, scope, more in self.db.execute("SELECT source_id,scope,more FROM observations WHERE more IS NOT NULL"):
+            if source_id not in kinds:
+                continue
+            if scope is None:
+                return None, None
+            keys.add(dict(json.loads(more)).get("key"))  # Stored under "key:run"; another file can hold it under "key".
+        parents: dict[str, set] = defaultdict(set)
+        for data in scopes.values():
+            parents[data["agent"]].add(data["parent"])
+        return keys, {agent for agent, found in parents.items() if agent and len(found) > 1}
+
+    def events(self, since: float | None = None, until: float | None = None) -> tuple[list[Event], list[dict]]:
+        """Every event and issue. With dates, an event outside them is only counted, in `rest`, when a report can say
+        no more of it: a point with a known time, alone under its key, whose agent has one parent and
+        whose native times are outside too. Its row still
+        tells what it means for the others: copies, forks, the dates of issues. It is not validated."""
+        dates = since, until
+        if self._snapshot_active and self._snapshot_events is not None and self._snapshot_events[0] == dates:
+            return self._snapshot_events[1]
         # Issues include informational codes (model.INFORMATIONAL), also those noted at import.
         primary = [s for s in self.sources() if s.get("primary", True)]
         kinds = {s["id"]: s.get("kind") for s in primary}
@@ -601,19 +633,59 @@ class Store:
         copies: dict[str, int] = {}  # Skipped event key -> input tokens.
         copy_files, continued, unbased = set(), set(), {}  # unbased: source -> time of its starting row.
         runs: dict[str, set[str]] = defaultdict(set)  # Per source, the runs of its rows.
-        spans: dict[str, dict[str, tuple[float, float]]] = defaultdict(dict)  # Per run and source, its first and last row.
+        spans: dict[str, dict[str, list[float]]] = defaultdict(dict)  # Per run and source, its first and last row.
         copied_until: dict[str, list[float | None]] = defaultdict(list)  # Per fork file, its copied counters' times.
+        times: dict[str, float | None] = {}  # Per Claude response, its owner time, as first() gives it.
         scopes = self._scopes()
+        low, high = -math.inf if since is None else since, math.inf if until is None else until
+        shared_keys, tangled = self._together(scopes, kinds) if dates != (None, None) else (None, None)
+        current, active, places, counted = None, False, {}, []  # places: of the current source, by scope; counted: of all.
+        copied_alone, copied_input = 0, 0  # The copies whose events are only counted: not in `copies`, for memory.
         for row in self.db.execute(f"SELECT {self._columns()} FROM observations ORDER BY source_id,event_key"):
             source_id = row[0]
-            if source_id in kinds:
+            if source_id != current:
+                current, active, places = source_id, source_id in kinds, {}
+            if active:
+                key, at = row[1], row[3]
+                # Its native times do not touch the dates either: a report that uses them must have the event.
+                if (shared_keys is not None and row[13] is None and at is not None and not low <= at < high and key not in shared_keys
+                        and (row[14] is None or row[14] >= high or (row[15] if row[16] is None else row[16]) <= low)):
+                    if row[2] not in places:
+                        data = scopes[source_id, row[2]]
+                        run = data["run"]
+                        runs[source_id].add(run)
+                        if run in parents:
+                            seen_parents.add(run)
+                        # Its count, its fields, and what its rows add to: the span and responses of the run, the copies' times.
+                        places[row[2]] = None if data["agent"] in tangled else [
+                            0, Unread(*(data[name] for name in Unread._fields)), spans[run].setdefault(source_id, [at, at]),
+                            held[run] if kinds[source_id] == "claude" else None,
+                            copied_until[source_id] if lineage and kinds[source_id] == "codex" else None]
+                        counted.append(places[row[2]])
+                    if place := places[row[2]]:
+                        _, _, span, responses, copy_times = place
+                        if at < span[0]:
+                            span[0] = at
+                        elif at > span[1]:
+                            span[1] = at
+                        if responses is not None:
+                            responses.add(key)
+                            times[key] = at
+                        elif row[11] is not None and copy_times is not None:
+                            copy_times.append(at)
+                            if row[11] in observed or row[12] in observed:
+                                copied_alone, copied_input = copied_alone + 1, copied_input + (row[4] or 0)
+                                copy_files.add(paths[source_id])
+                                continue
+                        place[0] += 1
+                        continue
                 data = unpack(scopes, row)
                 if parents and data["run"] in parents:  # Under any kind, as for the keys.
                     seen_parents.add(data["run"])
                 runs[source_id].add(data["run"])
                 if data.get("at") is not None:
-                    first, last = spans[data["run"]].get(source_id, (data["at"], data["at"]))
-                    spans[data["run"]][source_id] = min(first, data["at"]), max(last, data["at"])
+                    span = spans[data["run"]].setdefault(source_id, [data["at"], data["at"]])
+                    span[:] = min(span[0], data["at"]), max(span[1], data["at"])
                 if lineage and kinds[source_id] == "codex":
                     if "origin_keys" in data:
                         copied_until[source_id].append(data.get("at"))
@@ -635,8 +707,11 @@ class Store:
                 claude[event.key] = claude.get(event.key, True) and kinds[source_id] == "claude"
                 if kinds[source_id] == "claude":
                     held[event.run].add(event.key)
+        self.rest = Counter()  # Set, like codex_history, with every computation.
+        for place in counted:
+            if place and place[0]:
+                self.rest[place[1]] += place[0]
         contains: dict[tuple[str, str], bool] = {}
-        times: dict[str, float | None] = {}
         owns: dict[tuple[str, frozenset[str]], float | None] = {}
 
         def first(key: str) -> float | None:  # A response's owner time: its earliest observation.
@@ -685,7 +760,7 @@ class Store:
 
         def shared_span(source_id: str) -> tuple[float, float] | None:
             if source_id not in shared:
-                times = [e.at for k in set().union(*(held[r] for r in runs[source_id])) if len({e.run for e in grouped[k]}) > 1
+                times = [e.at for k in set().union(*(held[r] for r in runs[source_id])) if len({e.run for e in grouped.get(k, ())}) > 1
                          for e in grouped[k] if e.at is not None]
                 shared[source_id] = (min(times), max(times)) if times else None
             return shared[source_id]
@@ -714,13 +789,13 @@ class Store:
                          if any("when" in i for i in s.get("issues", []))}
         missing = [(sid, widen(sid, issue)) for sid, issue in missing]
         coverage = {}
-        if copies:
-            coverage["copied_codex_history"] = {"files": len(copy_files), "events": len(copies),
-                                                "input_tokens": sum(copies.values())}
+        if copies or copied_alone:
+            coverage["copied_codex_history"] = {"files": len(copy_files), "events": len(copies) + copied_alone,
+                                                "input_tokens": sum(copies.values()) + copied_input}
         if continued:
             coverage["continued_codex_sessions"] = {"files": len({paths[s] for s in continued})}
         # Set with every computation, so it always matches the events returned beside it.
         self.codex_history = {"issues": [(sid, paths[sid], issue) for sid, issue in missing], "coverage": coverage}
         if self._snapshot_active:
-            self._snapshot_events = (events, issues)
+            self._snapshot_events = dates, (events, issues)
         return events, issues
