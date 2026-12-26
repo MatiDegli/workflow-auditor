@@ -442,7 +442,7 @@ def text(found: list[dict], now: float, margin: float | None = None) -> str:
         used = f"{reading['used_percent']:.0f}% used"
         dated = used + (f" {span(age)} ago" if is_old(limit, now) else "")
         size, unit = next((minutes / n, u) for n, u in ((1440, "day"), (60, "hour"), (1, "minute")) if minutes % n == 0 or n == 1)
-        head = f"{called(limit, "account" in limit)}, " + ("weekly limit" if minutes == WEEK else f"{size:g} {unit}{'s' * (size != 1)}")
+        head = f"{called(limit, 'account' in limit)}, " + ("weekly limit" if minutes == WEEK else f"{size:g} {unit}{'s' * (size != 1)}")
         read, window = f"  read {span(age)} ago", f"window {day(limit['starts'])} to {day(resets)}"
         if limit["state"] == "reset":
             line(head, f"reset {day(limit['starts'] if resets > now else resets)}; used since: unknown")

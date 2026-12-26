@@ -192,7 +192,8 @@ def text(found: list[dict], logged: bool = False) -> str:
                 after = window.get("logged_after_reading")
                 if after is not None and ahead(window, at):
                     part = "none" if not after else "<1%" if after < 0.005 else ">99%" if 0.995 <= after < 1 else f"{after:.0%}"
-                    more("", f"{part} of {f"account {mine}'s" if mine else 'the'} logged use came after it")
+                    whose = f"account {mine}'s" if mine else "the"
+                    more("", f"{part} of {whose} logged use came after it")
             else:
                 line(starts, resets, f"{used} used: nothing was left")
                 up = window["used_up_at"]
