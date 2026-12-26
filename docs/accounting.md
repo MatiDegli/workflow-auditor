@@ -57,6 +57,11 @@ hours and parallelism blank, while known activity subtotals remain visible.
 Groups by model, provider, role or repository can share the time of one agent, so the global summary
 is computed separately; `group_activity_totals_are_additive` says whether the rows may be added.
 
+[`outcomes`](commands.md#what-each-merged-change-took) divides hours by merged changes, and counts no hour in
+another way. Its lines add up to the total of the dates: when two of them share time of one agent, as when
+labels divide its work or it works in two repositories, that time is in the first. Hours for each merged change
+say what the merged work took, not how good it is. A merge is what Git shows, not a person's acceptance, so `accepted_outcomes` in `report` stays `null`.
+
 ### Hours from recorded times
 
 Each answer counts from the prompt or tool result it replies to until its

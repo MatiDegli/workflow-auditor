@@ -16,7 +16,7 @@ import sys
 import time
 
 from .adapters import UNATTRIBUTED, ingest, local_path, path_key, validate_config
-from . import __url__, __version__, folder, paid, progress, quota, quota_notes, quota_past
+from . import __url__, __version__, folder, outcomes, paid, progress, quota, quota_notes, quota_past
 from .acknowledgments import Acknowledgments, parse_acknowledgments
 from .labels import read_labels
 from .model import UNMARKED, timestamp
@@ -488,12 +488,15 @@ def counted_as(store: Store, repos: tuple[str, ...]) -> str | None:
             "main repository.") if len(names) == 1 else None
 
 
+HOW_TO_MARK = ("Nothing here has a mark. Put one in the description of each agent, as [write feature/login] (plan, write, review or "
+               "fix, and the branch), then run ingest. For other work, use a label with such a name (`--labels`).")
+
+
 def how_to_mark(result: dict) -> str | None:
     """For a report or series by change or stage where nothing has a mark."""
     rows = [row["group"] for part in result.get("periods", [result]) for row in part.get("groups", ())]
     found = {row[key] for row in rows for key in ("change", "stage") if key in row}
-    return ("Nothing here has a mark. Put one in the description of each agent, as [write feature/login] (plan, write, review or "
-            "fix, and the branch), then run ingest. For other work, use a label with such a name (`--labels`).") if found == {UNMARKED} else None
+    return HOW_TO_MARK if found == {UNMARKED} else None
 
 
 def ingest_config(path: Path) -> dict:
@@ -689,6 +692,9 @@ def main(argv: list[str] | None = None) -> int:
     commands.add_parser("note-quota", help="Record how much of a provider's limit is used, typed or from Claude Code's status line")
     paid.options(commands.add_parser("paid", help="What you paid each provider, from a file that you write", epilog=paid.HELP,
                                      formatter_class=argparse.RawDescriptionHelpFormatter), DB_HELP)
+    outcomes.options(commands.add_parser("outcomes", help="What each merged change took, in agent-hours and list price",
+                             description="What each merged change took, in agent-hours and list price. First put a mark such as [write feature/login] "
+                                         "in the description of each agent: see docs/commands.md."), DB_HELP)
     args = parser.parse_args(argv)
     store, default_db = None, None
     collecting = gc.isenabled()
@@ -730,6 +736,20 @@ def main(argv: list[str] | None = None) -> int:
             code = paid.run(args, datetime.now(timezone.utc), store, reason, acknowledgments)
             name_database(db if store and not args.db else None)
             return code
+        elif args.command == "outcomes":
+            gc.disable()  # As for the reports, below.
+            db = args.db or default_database()
+            store = Store(db, readonly=True)
+            result = outcomes.run(args, store, read_labels(args.labels) if args.labels else None, read_acknowledgments(args.acknowledgments))
+            if args.repo and not result["period"]["events"]:
+                note = counted_as(store, tuple(args.repo))
+            else:
+                lines = result["period"]["lines"]
+                note = HOW_TO_MARK if lines[UNMARKED]["known_agent_hours"] and not result["changes"] and not lines["orchestrate"]["known_agent_hours"] else None
+            if note:
+                say(note)
+            name_database(None if args.db else db)
+            return 0
         elif args.command == "quota" and (args.live or args.sessions or args.margin is not None):
             return quota.live(args, next(root for kind, _, root in usual_folders() if kind == "codex"), time.time())
         elif args.command == "quota":

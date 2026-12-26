@@ -16,6 +16,7 @@ Commands are written as `python3 audit.py ...`, which runs from a checkout. With
 | `runs` | The runs with the highest list estimate |
 | `context` | How large the requests are |
 | `categories` | The list estimate split into fresh input, cache and output |
+| `outcomes` | What each merged change took, in agent-hours and list price |
 | `quota` | How much of each limit is used, at what pace, and what used it; `--past`: what past weeks left, and what used the newest |
 | `note-quota` | Records how much of a limit is used, typed or from Claude Code's status line |
 | `paid` | What you paid each provider, from a file that you write, and the list price of the logged use for each unit of what the dates cost |
@@ -242,7 +243,93 @@ once, as after any new version that reads the logs in another way; no `--full` i
 have no mark: use a label.
 
 Only `report` and `series` take these two groups: `compare` refuses them, and the other commands have no
-`--group-by`.
+`--group-by`. `outcomes`, below, adds what was merged.
+
+## What each merged change took
+
+`outcomes` joins the marks of [the section above](#work-by-change-and-stage) with the merges of your Git
+repository. Work without a mark is `Unmarked`, so first put marks in your agents' descriptions. An invented
+example:
+
+```bash
+python3 audit.py outcomes --db data/my-workflow.sqlite --git ~/code/example-app --since 2026-12-01 --until 2026-12-08
+```
+
+```text
+Changes merged, from 2026-12-01 until 2026-12-08, not included (UTC)
+Only work of example-app; other work: report --group-by repo
+
+Change          Merged  Agent-h  Plan  Write  Review  Fix     List USD  Reviews  Fixes
+feature/login   Dec 03      4.2   0.4    1.6     1.2  1.0  18.40–21.00        2      1
+feature/export  Dec 05      2.5     —    1.6     0.9    —   9.10–10.30        1      0
+fixes/dates     Dec 06      0.8     —    0.5     0.3    —    2.60–2.90        1      0
+
+In these dates                  Agent-h     List USD
+Changes merged (3)                  7.5  30.10–34.20
+Changes with no merge seen (1)      1.5    5.00–5.60  feature/search
+Orchestrate, shared by all          3.0  14.00–16.00
+Unmarked                            2.0    4.00–4.40  14% of the hours: not tied to any change
+Total                              14.0  53.10–60.20
+
+Per merged change: 2.5 h of its own agents (at least: some work is unmarked); 4.7 h with everything
+  in these dates divided by 3.
+List prices are estimates, not what you paid. Every figure: --format json
+```
+
+The hours and the amounts are those of `report --group-by change,stage`. An hour is an
+[agent-hour](accounting.md#agent-hours): two reviewers at work for the same hour make two. With `--git`, only the
+work of those repositories counts, as if `--repo` named them; when `--repo` is given too, both apply, and
+the rows hold only that work.
+
+- **A row holds all the work of its change, of any date**; "In these dates" holds only the work of the dates, and
+  adds up to its total. When the two differ, a line says so.
+- **Reviews** and **Fixes** count the agents with that mark of their own. Two at once count two; a second task
+  given to the same agent adds none.
+- **At least**: some work has no mark, so the changes can have taken more.
+- **A change** is a branch with at least one `write` or `fix` agent. A merged branch that was only planned or
+  reviewed has a line of its own, no row, and is not counted in the hours for each merged change.
+- **Orchestrate** and **Unmarked** are never divided among the changes. "With everything" is the total of the
+  dates, with both, for each change merged in them.
+
+**Give `--git` each time**, once for each repository; no configuration can hold it. Without it nothing tells what
+was merged: the merge dates and the figures for each merged change are missing (`null` in the JSON, not 0). A
+branch counts as merged when the main branch has one of these:
+
+- a merge commit whose first paragraph has the whole name of the branch: `Merge feature/login: the form`, `Merge
+  branch 'feature/login'`, `Merge pull request #7 from owner/feature/login`. `feature/login-2` is another branch,
+  and `Merge main into feature/login` merges nothing. Beside a name with a `/`, a common word counts only in
+  quotes: `Merge feature/login, better docs` does not merge `docs`. In `merge: feature/login, the form`, only the
+  first name with a `/` counts;
+- a commit whose message has the line `Change: feature/login`. Write it for a squash, a direct commit or a branch
+  that you renamed; otherwise that change has "no merge seen".
+
+"No merge seen" says only that: the change can be in progress. A revert is not noticed. The main branch is `main`,
+else `master`; `--into BRANCH` names another. When your local `main` is behind, use `--into origin/main`. A shallow
+clone lacks some merges, and a line says so.
+
+Of several merges of one branch, the date is that of the first one after its work began, so that a change counts in
+one period only. All its work is in that row, also when you use the name again for something else: a line gives the
+dates of the first and the last merge. A merge before the first marked work of its branch is not tied to that work,
+and is told apart. A branch that came only inside another one has the date of its merge into that one.
+
+**The folder and the work must be of one repository.** `outcomes` takes the names that `ingest` gave to the work in
+that folder, in its subfolders and in its worktrees, also deleted ones, with your `repo_aliases`; several names of
+one repository make one change. A line says when no work has those names. When an alias gives two repositories the
+same name, their work cannot be told apart, and a merge of one can be tied to a branch with that name in the other.
+
+`outcomes` runs one `git rev-list` for each main branch that it tries, which changes no file, downloads nothing and
+runs no program that the repository's settings name. It stores nothing of what it reads, and shows only the branch,
+the date and the hash of the last commit. When Git refuses a folder, as one of another user, the command stops with
+Git's reason.
+
+`--since` and `--until` take a day, in the zone of `--tz`, or a time with its offset. `--labels` and
+`--acknowledgments` work as in `report`. When the status is `partial`, the totals and divisions are withheld and
+what is known is shown with a "+".
+
+`--format json` has every figure. The hours of each line are in `period`, as `merged_hours`, and are `null` when
+they are withheld; `period.lines` has what else is known of each line: its known hours, list prices and tokens.
+`merge` tells the state of each change: `merged`, `merged_other_dates`, `merged_only_planned_or_reviewed`,
+`merged_before_its_work`, `no_merge_seen` or, without `--git`, `merges_not_read`.
 
 ## Use by account
 

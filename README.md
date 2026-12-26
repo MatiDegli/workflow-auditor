@@ -110,6 +110,7 @@ What it does not know, it says: the price lists have no price for GLM, so its co
 | `workflow-auditor report --group-by repo,model` | All history, grouped as you choose |
 | `workflow-auditor series --since DATE --until DATE --every day` | The same figures per day; also `1h`, `week` or `month` |
 | `workflow-auditor runs --format markdown` | The runs with the highest list price |
+| `workflow-auditor outcomes --git FOLDER` | What each merged branch of a repository took, in agent-hours and list price, when your agents [carry a mark][outcomes] such as `[write feature/login]` |
 | `workflow-auditor quota` | How much of each limit is used, when it would run out, and what used it |
 | `workflow-auditor paid` | What you paid each provider, from [a file that you write][paid], and the list price of the use for each unit of what the dates cost |
 
@@ -125,7 +126,8 @@ issue in a small file and pass it with `--acknowledgments`: [how to write that f
 
 - **It reads** the logs in `~/.claude/projects` and `~/.codex/sessions`, and other folders only if you
   [register them][sources]: GLM attempt reports, for example. It never changes a log. Only `paid` reads your file of
-  payments, and it stores nothing of it.
+  payments, and only `outcomes` reads the merges of a Git repository, the one that you name with `--git`; neither
+  stores anything of what it reads there.
 - **It keeps**, in a database in `~/.workflow-auditor`: token counts, times, models, providers, roles, service
   speed and region, costs that a client recorded, repository names, session and agent identifiers, the stage and
   the branch of a mark such as `[write feature/login]` in an agent's description, and nothing else of that
@@ -159,6 +161,7 @@ MIT. See [LICENSE][license]. The page's font, Inter, is under the SIL Open Font 
 [acknowledging]: https://github.com/MatiDegli/workflow-auditor/blob/main/docs/accounting.md#acknowledging-a-source-issue
 [commands]: https://github.com/MatiDegli/workflow-auditor/blob/main/docs/commands.md
 [paid]: https://github.com/MatiDegli/workflow-auditor/blob/main/docs/commands.md#money-paid
+[outcomes]: https://github.com/MatiDegli/workflow-auditor/blob/main/docs/commands.md#what-each-merged-change-took
 [sources]: https://github.com/MatiDegli/workflow-auditor/blob/main/docs/sources.md
 [repositories]: https://github.com/MatiDegli/workflow-auditor/blob/main/docs/sources.md#repositories-and-roles
 [accounting]: https://github.com/MatiDegli/workflow-auditor/blob/main/docs/accounting.md
