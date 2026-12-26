@@ -707,7 +707,7 @@ class AuditorTests(unittest.TestCase):
         self.assertEqual([(q['unit'],q['priced_events']) for q in summary['list_estimates']],[('other_units',1),('test_units',1)])
         self.assertEqual(summary['zero_usage_events'],1)
         self.store.put_config({'sources':[{'name':'test'}],'prices':BOOK})
-        self.assertIn('| model=<synthetic> | 1 | 0.166667 | 0 | 0 | 0 (zero usage) | 0 (zero usage) |',
+        self.assertIn('| model=<synthetic> | 1 | 0.000000 | 0 | 0 | 0 (zero usage) | 0 (zero usage) |',
                       main_markdown_grouped(self.root/'accounting.sqlite','model'))
         self.put([event('z',model='<synthetic>',tokens=Tokens(0,0,0,0))])
         self.assertIn('- 0 (zero usage).',main_markdown(self.root/'accounting.sqlite'))

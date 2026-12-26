@@ -22,7 +22,7 @@ from .acknowledgments import match_acknowledgments
 from .labels import UNLABELED
 from .present import UNITS, acknowledged_count, clean, count, counted, earlier_words, hours, unknown_usage
 from .query import (EARLIER, MIXED_TIMES, Quotes, Selection, _instants, _load, _settle, _view, _Windows, active_hours, agent_intervals,
-                    earlier_method, has_times, metrics, mixed_times, parse_zone, reaches, recorded_activity)
+                    earlier_method, has_times, metrics, mixed_times, parse_zone, reaches, recorded_activity, works)
 from .model import merge_intervals
 from .quota import DAY, LEAST, WEEK, credit_words, dates_of_use, fell_words, is_old, leading, other_words, shares_of, span, to_hour
 from .status_words import README, causes, missing
@@ -99,7 +99,7 @@ class _Use:
 
     def hours(self, name="agent_hours"):
         return figure(self.activity["known_" + name], self.activity[name],
-                      self.activity["agents_or_aggregates_missing_activity"] or self.withheld, self.trust)
+                      self.activity["agents_or_aggregates_missing_activity"] or any(map(works, self.withheld)), self.trust)
 
     def by(self, key, among=()):
         """The use of each group, in the order of the events; `among` are groups to give even without any."""
@@ -231,10 +231,10 @@ def _joined(key, group):
 
 
 def _worth(events, key, selection):
-    """How much of the events each value has: blocks, or seconds of work by the recorded times."""
+    """How much of the events each value has: blocks, or seconds of work by the recorded times. One without work stays, with 0."""
     found = Counter()
     for e in events:
-        found[key(e)] += e.activity_end - e.activity_start if selection.activity == "recorded" and has_times(e) else BUCKET
+        found[key(e)] += 0 if not works(e) else e.activity_end - e.activity_start if selection.activity == "recorded" and has_times(e) else BUCKET
     return found
 
 
@@ -305,7 +305,8 @@ class _Report:
         everything = _Tool(replace(loaded, events=near), replace(loaded, events=thin), None, method)
         crossers, self.clients = [], defaultdict(set)
         there = everything.thin.events(*longest, crossers)[0] + crossers
-        present = _worth(there, lambda e: e.provider, everything.thin.selection)
+        # Claude Code's own records can be without a provider: they alone do not make an "Unknown tool" beside the others.
+        present = _worth([e for e in there if works(e)] or there, lambda e: e.provider, everything.thin.selection)
         for e in there:
             self.clients[e.provider].add(e.client)
         self.providers = sorted(present, key=lambda p: (list(TOOLS).index(p) if p in TOOLS else len(TOOLS), p == "unknown", -present[p]))
@@ -451,12 +452,14 @@ class _Report:
         apart = [len({e.agent for e in use.crossers if e.agent in intervals or e.agent in silent} - inside), len(inside - intervals.keys() - silent)]
         names = Counter(self.assignment.of(e) for e in events) if self.assignment is not None else Counter()
         del names[UNLABELED]
+        if self.method != "recorded":  # By blocks, an agent is without hours only when no model worked in its events.
+            apart = [0, apart[1]] if apart[1] else None
         return {"repos": [self.repos.of(r) for r, _ in _worth(rows, lambda e: e.repo, use.selection).most_common()],
                 "labels": [self.labels.of(n) for n, _ in names.most_common()],
                 "at": start, "tz": self.offsets(start, end), "h": use.hours(),
                 "c": use.hours("project_active_hours"), "n": measured["agents"],
                 "peak": max(n for _, n in at_once), "once": _curve(at_once, step, spans) if step else at_once, "spans": spans,
-                "agents": agents, "cost": self.costs(measured, use), **({"apart": apart} if self.method == "recorded" else {})}
+                "agents": agents, "cost": self.costs(measured, use), **({"apart": apart} if apart else {})}
 
     def notes(self, view, nameless, mixed):
         """`nameless`: events whose provider the logs do not tell. `mixed`: the change from the days before is of different kinds of times."""
@@ -507,7 +510,7 @@ class _Report:
         repos, keys = grouped(lambda e: e.repo, self.repos)
         for repo, entry in zip(keys, repos["list"]):
             entry["d"] = [[i, *day[repo]] for i, (_, day) in enumerate(shown)
-                          if repo in day and day[repo][0][0] != 0]  # 0 h of recorded times: the page says "no hours".
+                          if repo in day and day[repo][0][0] != 0]  # 0 h, with events: the page says "no hours".
         earlier = self.use(tool, *self.windows[days][1])[0]  # The days before.
         change = self.change(tool, days, known, earlier)
         mixed = self.method == "recorded" and "percent" in change and mixed_times(
@@ -539,7 +542,7 @@ class _Report:
         selection, events, omitted, crossers = tool.window(tool.full, *self.windows[days][0])
         hours = use.activity
         if self.method == "recorded":  # With what the notes tell. Joined events do not give the number of events without times.
-            blocks = [e for e in events if e.time_kind == "point" and e.agent and not has_times(e) and (e.provider, e.run, e.model) not in overlap]
+            blocks = [e for e in events if works(e) and e.time_kind == "point" and e.agent and not has_times(e) and (e.provider, e.run, e.model) not in overlap]
             hours = {**recorded_activity(use.rows + use.crossers, use.selection, use.trust), "bucketed_events": len(blocks)}
         view = _view(self.loaded, selection, self.quotes, events, omitted, tool.full.tree_issues, crossers=crossers,
                      acknowledgments=self.acknowledgments, dispositions=self.dispositions, matched=self.matched, hours=hours)

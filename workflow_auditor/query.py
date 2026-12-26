@@ -72,9 +72,18 @@ def accounts_of(store: Store, loaded: _Loaded, selection: Selection) -> Accounts
     return Accounts(store, loaded.events, loaded.sources, time.time()) if "account" in selection.group_by else None
 
 
+NO_MODEL = "<synthetic>"  # The model name in the records that Claude Code writes itself: notices of a limit, errors of the server.
+
+
+def works(event: Event) -> bool:
+    """Whether a model worked in this event. Where none did, there are no hours by any method and no missing activity;
+    it is still an event, at cost 0. A real model that used no tokens did work."""
+    return event.model != NO_MODEL
+
+
 def has_times(event: Event) -> bool:
     """Whether an agent's event has recorded times of its own work, from the log's records or given by its source."""
-    return bool(event.agent) and event.activity_start is not None and event.activity_basis in ("native", "own")
+    return works(event) and bool(event.agent) and event.activity_start is not None and event.activity_basis in ("native", "own")
 
 
 def last_time(event: Event) -> float:
@@ -188,7 +197,7 @@ def agent_intervals(events: list[Event], selection: Selection) -> tuple[dict[str
     missing: set[str] = set()
     method, size = selection.activity, selection.bucket_seconds
     since, until = (-math.inf if selection.since is None else selection.since), (math.inf if selection.until is None else selection.until)
-    for e in events:
+    for e in filter(works, events):
         if method == "recorded" and has_times(e) or (
                 method == "observed" and e.agent and e.activity_basis == "own" and e.activity_start is not None):
             start, end = e.activity_start, e.activity_end
@@ -222,7 +231,7 @@ def recorded_activity(events: list[Event], selection: Selection, trustworthy: bo
     recorded times, active by the block of an event without them, waiting in the shell, unclear."""
     since, until = (-math.inf if selection.since is None else selection.since), (math.inf if selection.until is None else selection.until)
     timed: dict[str, tuple[list, list, list]] = defaultdict(lambda: ([], [], []))
-    without = []
+    events, without = [e for e in events if works(e)], []  # So `recorded_events` leaves out the others too.
     for e in events:
         if not has_times(e):
             without.append(e)

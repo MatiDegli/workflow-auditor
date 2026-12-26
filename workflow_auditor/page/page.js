@@ -80,8 +80,8 @@ const cost = ({ unit, min, max, s }) => {
 const opening = ([v, state], length) => state === "?" ? [`Hours unknown for these ${length}.`]
   : v ? [`${worded([v, state]).replace(/^./, c => c.toUpperCase())} `, "agent-hours", ` in ${length}. `]
     : [`No ${state ? "known " : ""}${recorded ? "active time" : "activity"} in ${length}.`];
-const noRuns = ([n, state], unknown) => n || state === "?"  // By recorded times, the hours of a run can be known to be 0.
-  ? `No run in these dates has ${recorded ? `${state || unknown ? "known " : ""}active time` : "known hours"}, so none can be drawn.` : `No ${state ? "known " : ""}runs in these dates.`;
+const noRuns = ([n, state], unknown) => n || state === "?"  // The hours of a run can be known to be 0.
+  ? `No run in these dates has ${recorded ? `${state || unknown ? "known " : ""}active time` : state || unknown ? "known hours" : "activity"}, so none can be drawn.` : `No ${state ? "known " : ""}runs in these dates.`;
 const atWork = (once, from, to) => {  // The most agents at once in a slot of the timeline.
   const most = Math.max(0, ...once.filter(([x], i) => x < to && (i + 1 < once.length ? once[i + 1][0] : x) > from).map(([, n]) => n));
   const agents = plural(most, "agent", "agents");

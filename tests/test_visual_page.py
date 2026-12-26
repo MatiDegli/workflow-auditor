@@ -209,7 +209,9 @@ class WordsTests(unittest.TestCase):
                          ['at the same time', 'No known active time in 7 days.', 'No active time was recorded in D.',
                           'No run in these dates has active time, so none can be drawn.', *['No run in these dates has known active time, so none can be drawn.'] * 2,
                           'No runs in these dates.'])
-        self.assertEqual(self.say('meanwhile'), ['within the same ten minutes'])
+        self.assertEqual(self.say('meanwhile', 'noRuns([2, ""], 0)', 'noRuns([2, ""], 1)'),
+                         ['within the same ten minutes', 'No run in these dates has activity, so none can be drawn.',
+                          'No run in these dates has known hours, so none can be drawn.'])
 
     def test_a_moment_of_the_timeline_is_its_ten_minutes(self):
         """Fault: "0 agents working" while one works: in a block that --until cuts, or in an answer that ends before the middle."""

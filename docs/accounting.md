@@ -13,6 +13,10 @@ passes. Intervals of one agent are unioned; distinct agents add up, the parent's
 a parent that only waits for its children adds nothing. Cost per agent-hour measures intensity, not
 efficiency per result: a slower agent can look cheaper per hour.
 
+Claude Code also writes short records of its own, such as the notice of a limit, under the model name
+`<synthetic>`. No model works in them, so they give no hours by any method; they still count in `events`, at
+cost 0, but not in `recorded_events` or `bucketed_events`.
+
 **The default changed: for the same work the hours are now usually lower, and cost and tokens per
 agent-hour are higher.** Reports used to count 10-minute blocks and now count the times in the logs. The work
 did not change, the method did. With a database that a version of 24 December 2026 or later has updated, the hours
