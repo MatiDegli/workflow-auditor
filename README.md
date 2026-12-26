@@ -111,6 +111,7 @@ What it does not know, it says: the price lists have no price for GLM, so its co
 | `workflow-auditor series --since DATE --until DATE --every day` | The same figures per day; also `1h`, `week` or `month` |
 | `workflow-auditor runs --format markdown` | The runs with the highest list price |
 | `workflow-auditor quota` | How much of each limit is used, when it would run out, and what used it |
+| `workflow-auditor paid` | What you paid each provider, from [a file that you write][paid], and the list price of the use for each unit of what the dates cost |
 
 A `DATE` has a time and a zone, such as `2026-10-20T00:00:00Z`. [All the commands][commands] also covers
 comparing two periods, your own task labels, the size of requests and the price of cached tokens.
@@ -123,14 +124,16 @@ issue in a small file and pass it with `--acknowledgments`: [how to write that f
 ## What it reads and what it keeps
 
 - **It reads** the logs in `~/.claude/projects` and `~/.codex/sessions`, and other folders only if you
-  [register them][sources]: GLM attempt reports, for example. It never changes a log.
+  [register them][sources]: GLM attempt reports, for example. It never changes a log. Only `paid` reads your file of
+  payments, and it stores nothing of it.
 - **It keeps**, in a database in `~/.workflow-auditor`: token counts, times, models, providers, roles, service
   speed and region, costs that a client recorded, repository names, session and agent identifiers, the stage and
   the branch of a mark such as `[write feature/login]` in an agent's description, and nothing else of that
   description, and paths of working folders; the path, size, dates and hash of each log, and which lines it could
   not read; your configuration; from Codex's logs, the readings of your account's limits and credit balance; from
   those of Codex and Claude Code, a short hash to tell accounts apart (never the account's id); and the
-  limits you record with `note-quota`. To remove it all, delete that folder; history whose logs are gone goes with it.
+  limits you record with `note-quota`. To remove it all, delete that folder; history whose logs are gone goes with it, and so
+  does the file of payments that you wrote for `paid`, if it is there: copy it first to keep it.
 - **It never stores** prompts, responses or tool arguments. The logs hold them, so they pass through memory
   while a file is read. It opens no file with credentials.
 
@@ -155,6 +158,7 @@ MIT. See [LICENSE][license]. The page's font, Inter, is under the SIL Open Font 
 [statuses]: https://github.com/MatiDegli/workflow-auditor/blob/main/docs/accounting.md#coverage-and-statuses
 [acknowledging]: https://github.com/MatiDegli/workflow-auditor/blob/main/docs/accounting.md#acknowledging-a-source-issue
 [commands]: https://github.com/MatiDegli/workflow-auditor/blob/main/docs/commands.md
+[paid]: https://github.com/MatiDegli/workflow-auditor/blob/main/docs/commands.md#money-paid
 [sources]: https://github.com/MatiDegli/workflow-auditor/blob/main/docs/sources.md
 [repositories]: https://github.com/MatiDegli/workflow-auditor/blob/main/docs/sources.md#repositories-and-roles
 [accounting]: https://github.com/MatiDegli/workflow-auditor/blob/main/docs/accounting.md

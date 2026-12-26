@@ -18,6 +18,7 @@ Commands are written as `python3 audit.py ...`, which runs from a checkout. With
 | `categories` | The list estimate split into fresh input, cache and output |
 | `quota` | How much of each limit is used, at what pace, and what used it; `--past`: what past weeks left, and what used the newest |
 | `note-quota` | Records how much of a limit is used, typed or from Claude Code's status line |
+| `paid` | What you paid each provider, from a file that you write, and the list price of the logged use for each unit of what the dates cost |
 
 ## One command
 
@@ -497,6 +498,112 @@ After an update, the next `ingest` reads each log that still exists once and fin
 - In JSON, `account` is the number or null; `quota` without `--past` has it only for Codex and when several are known.
   `other_window_account` is that of the window in `other_window_from`.
 - The readings of Claude Code and z.ai, and those of `--live`, name no account.
+
+## Money paid
+
+`paid` says what you paid each provider in some dates, what those dates cost, and the list price of the logged use for each unit
+of that cost. No log holds what you paid, so you write it in a file: `payments.json` in the tool's folder
+(`~/.workflow-auditor`), or another one with `--file`. An example with invented amounts:
+
+```json
+{"schema": "workflow_auditor.payments.v1", "payments": [
+  {"provider": "anthropic", "name": "main",   "paid": "2026-10-10", "amount": 83.65, "currency": "EUR", "since": "2026-10-10", "until": "2026-11-10"},
+  {"provider": "anthropic", "name": "main",   "paid": "2026-11-10", "amount": 83.65, "currency": "EUR", "since": "2026-11-10", "until": "2026-12-10"},
+  {"provider": "anthropic", "name": "second", "paid": "2026-11-16", "amount": 41.30, "currency": "EUR", "since": "2026-11-16", "until": "2026-12-16"},
+  {"provider": "openai", "paid": "2026-10-05", "amount": 52.60, "currency": "EUR", "since": "2026-10-05", "until": "2026-11-05"},
+  {"provider": "openai", "paid": "2026-11-05", "amount": 52.60, "currency": "EUR", "since": "2026-11-05", "until": "2026-12-05"},
+  {"provider": "openai", "paid": "2026-11-20", "amount": 61.90, "currency": "EUR", "credits": 700},
+  {"provider": "z.ai", "paid": "2026-10-01", "amount": 23.70, "currency": "EUR", "since": "2026-10-01", "until": "2027-01-01"}]}
+```
+
+`python3 audit.py paid --since 2026-11-01 --until 2026-12-01` then prints:
+
+```text
+Money paid, 1 Nov to 1 Dec 2026 (30 days, UTC)
+anthropic
+  paid in these dates     124.95 EUR, 2 payments
+  cost of these dates     103.49 EUR, by days (an estimate)
+  logged use              386.55 to 410.88 USD, by list price
+  per 1 EUR of the cost   3.73 to 3.98 USD of list price
+openai
+  paid in these dates     114.50 EUR, 2 payments
+  credits bought          700
+  cost of these dates     52.37 to 114.27 EUR, by days (an estimate); the credits may not be used up
+  logged use              6,274.50 credits, by list price
+  per 1 EUR of the cost   54.9 to 120 credits of list price
+z.ai
+  paid in these dates     nothing
+  cost of these dates     7.73 EUR, by days (an estimate)
+  logged use              no list price for glm-5.3
+All of them               239.45 EUR paid; cost 163.59 to 225.49 EUR
+The amounts are those of your file; nothing was checked with a provider.
+The list price of the logged use is not money saved: without the plan you might have used less, or another model.
+A plan may also pay for chat and other machines, which are not in these logs.
+```
+
+**What to write in each row:**
+
+- `provider`: the name that `report` shows.
+- `paid`: the day of the charge.
+- `amount` and `currency`: the total charged, with taxes, and three capital letters. The tool converts no currency
+  and never adds two.
+- `since` and `until`: the days that the payment covers. `until` is the first day that it does not cover, usually the day
+  of the next charge.
+- `name`: needed only with two plans of one provider: it says which rows are of one plan. It is never shown.
+- `credits`: how many you bought. Leave out `since` and `until` while you have some left; write them when they are used up.
+
+Write an API bill as a row with the days that it bills. Extra use on top of a plan is one more row: give it the name of that
+plan, or it may look like another plan that ends. A refund has a negative amount and the days that it gives back; it counts as
+a payment, with its minus sign. For days without a plan, write a row with amount 0. When bought credits are refunded, give the purchase and the refund the same days.
+
+**How it counts:**
+
+- **Paid in these dates** is a fact: the whole amount of each payment whose `paid` day is in the dates.
+- **Cost of these dates** is an estimate: each payment is divided equally over the days that it covers. Bought
+  credits without days count from nothing to their whole price, in all dates that end after the purchase, because no log says
+  when they were used.
+- **Days that no payment covers** are named: a payment that you forgot, or days without a plan. The cost is then only that of
+  the other days. When a plan ends and another plan of that provider covers the days after it, a line asks if it ended.
+  A row with its name and amount 0 answers yes. With bought credits only, all the days from the first purchase are covered.
+- **Rounding.** Amounts are added exactly, and each figure is rounded once: to the cent, or to 3 or 4 decimals when you wrote an
+  amount of that provider and currency with so many (in the last line, of any provider). So the printed costs of two halves of a
+  month can differ in the last digit from that of the whole month.
+- **Logged use** is the list price that `report --provider` gives for the same dates. "Not complete" means that some use may
+  be missing from it or counted twice.
+- **Per 1 EUR of the cost** is that list price divided by the cost of the dates: the smallest use by the largest cost, and the
+  largest use by the smallest cost, with three digits. It has the unit of the list price, dollars or credits, and it is
+  never given for all the providers together.
+
+**When the figure is only "at least" some amount.** The line says why: a model has no list price; a run total is only in part
+inside the dates; the logs of the provider begin after the first day; all of the cost is credits that may not be used up;
+the dates are not over, which is so while today is one of them; or "incomplete logs", with the number of problems in these dates.
+`report` explains those problems. The figure is also "at least" when the newest logged use, of any provider, is from before the
+last day: run `ingest` again if you worked later. If you did not, nothing is missing; the tool cannot tell, because the database
+does not hold when `ingest` last ran.
+
+**When there is no figure.** The line says why: a day without a payment, two currencies, list prices in two units, a cost that is
+not above 0, or a problem in the logs that can make the use look higher than it was, such as copies that disagree, a record of a
+Codex log that could not be read, or a Codex log not read whole when another log can repeat its use. A problem that can only be of another
+provider or of other dates does not count. For some of those problems, `--acknowledgments` takes the same file as for `report`
+([how](accounting.md#acknowledging-a-source-issue)). The figure then comes with "1 problem acknowledged" beside it: the list price
+is the same as before, and what you accepted may still be missing from it or counted twice.
+
+**What it cannot see.** When a Codex session went on after the last `ingest`, was then forked, and its log was deleted before the next one,
+or compressed where this Python cannot read `.zst` files, the forks can count its last use twice, or on the day of the fork. `report` counts it in the same way, and
+neither says so. A daily `ingest` makes this unlikely.
+
+The use comes from the database: the usual one, or another with `--db`. Without a database you still see the money, and the reason
+goes to stderr. A provider with logged tokens and no row in your file has a line of its own: "no payment written for" it.
+
+`--since` and `--until` are days here, without a time: `--until` is the first day after the dates. Without them you get the last
+28 days, today included; `--tz` says in which zone the days begin and end. A day counts as one day also when the clocks change.
+`--provider` keeps one provider, and `--format json` gives the same figures; there `until` is always the first day not included.
+In `list_per_unit_paid`, `max` is `null` when the figure is only a minimum, and `why_no_max` says why; without a figure,
+`withheld` says why. `problems_acknowledged` is how many problems in these dates you accepted.
+
+**Keep the file private.** The tool never writes it, and no other command reads it: no amount reaches the database, `report` or the
+visual report, and no error message repeats one. Keep it out of repositories, and make it readable only by you
+(`chmod 600 ~/.workflow-auditor/payments.json`). What `paid` prints holds your amounts.
 
 ## List estimate by token category
 

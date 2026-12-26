@@ -20,7 +20,8 @@ These use the tool's own folder, `~/.workflow-auditor`. It holds `sources.json`,
 `history.sqlite`, the database `ingest` fills. `note-quota` keeps `quota.jsonl` there. `WORKFLOW_AUDITOR_HOME` moves the folder: set it to an
 absolute path or one that starts with `~`, and move there everything the folder holds. To back it up,
 copy the whole folder. Do either while no `ingest` is running. To start over or remove your data,
-delete it; the database can keep history whose logs are gone, so that history can be lost.
+delete it; the database can keep history whose logs are gone, so that history can be lost. The
+`payments.json` that you write for `paid` is in that folder too: copy it first if you want to keep it.
 `init-config` makes the folder private to you; one that was already there keeps its permissions.
 
 A query or `html` without `--db` reads that database and says which on stderr.

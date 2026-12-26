@@ -159,7 +159,8 @@ mode doubles the rates and `inference_geo: "us"` multiplies them by 1.1. Codex u
 Ultrafast mode is priced at the Standard rate, because this version does not read the speed of a
 Codex request: its list estimate is then too low. A response with known zero usage is priced at 0.
 CLI-reported cost, list equivalent, billed money and quota deduction are separate fields; the last
-two stay `null`.
+two stay `null`. [`paid`](commands.md#money-paid) shows the money you paid, from a file that you write,
+and the list price of the logged use for each unit of what the dates cost.
 
 When a price book leaves events unpriced, `coverage.unpriced_models` names each provider and model
 with unpriced events, its known token subtotals and the reason; the Markdown report lists the same

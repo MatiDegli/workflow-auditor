@@ -16,8 +16,8 @@ import sys
 import time
 
 from .adapters import UNATTRIBUTED, ingest, local_path, path_key, validate_config
-from . import __url__, __version__, folder, progress, quota, quota_notes, quota_past
-from .acknowledgments import parse_acknowledgments
+from . import __url__, __version__, folder, paid, progress, quota, quota_notes, quota_past
+from .acknowledgments import Acknowledgments, parse_acknowledgments
 from .labels import read_labels
 from .model import UNMARKED, timestamp
 from .overview import may_hold_logs, missing_line, not_read, not_registered, one_at_a_time, say, started_as, week
@@ -507,6 +507,16 @@ def ingest_config(path: Path) -> dict:
     return config
 
 
+def read_acknowledgments(path: Path | None) -> Acknowledgments | None:
+    if path is None:
+        return None
+    try:
+        raw = path.read_bytes()
+    except OSError:
+        raise ValueError("acknowledgments file cannot be read") from None
+    return parse_acknowledgments(raw)
+
+
 def import_logs(db: Path, config: dict, full: bool = False) -> dict:
     store = Store(db, say=say)
     try:
@@ -677,6 +687,8 @@ def main(argv: list[str] | None = None) -> int:
     page.add_argument("--hide-names", action="store_true", help="Leave the names of repositories, tasks, custom roles and private providers out of the file; model names stay")
     quota.options(commands.add_parser("quota", help="How much of each limit is used, and at what pace"), DB_HELP)
     commands.add_parser("note-quota", help="Record how much of a provider's limit is used, typed or from Claude Code's status line")
+    paid.options(commands.add_parser("paid", help="What you paid each provider, from a file that you write", epilog=paid.HELP,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter), DB_HELP)
     args = parser.parse_args(argv)
     store, default_db = None, None
     collecting = gc.isenabled()
@@ -705,6 +717,19 @@ def main(argv: list[str] | None = None) -> int:
                 config_path = folder.present(folder.sources_file(), "sources", "init-config")
                 db = folder.database()
             result = import_logs(db, ingest_config(config_path), args.full)
+        elif args.command == "paid":
+            gc.disable()  # As for the reports, below.
+            acknowledgments, reason = read_acknowledgments(args.acknowledgments), ""
+            try:
+                db = args.db or default_database()
+                store = Store(db, readonly=True)
+            except (ValueError, OSError) as exc:
+                if args.db:  # Named by hand, as for `quota`.
+                    raise
+                reason = str(exc)
+            code = paid.run(args, datetime.now(timezone.utc), store, reason, acknowledgments)
+            name_database(db if store and not args.db else None)
+            return code
         elif args.command == "quota" and (args.live or args.sessions or args.margin is not None):
             return quota.live(args, next(root for kind, _, root in usual_folders() if kind == "codex"), time.time())
         elif args.command == "quota":
@@ -738,13 +763,7 @@ def main(argv: list[str] | None = None) -> int:
                 path = resolve_price_book(args.prices, Path(args.prices))
                 prices = load(path)
                 book = path.name, prices.get("as_of")
-            acknowledgments = None
-            if getattr(args, "acknowledgments", None) is not None:
-                try:
-                    raw = args.acknowledgments.read_bytes()
-                except OSError:
-                    raise ValueError("acknowledgments file cannot be read") from None
-                acknowledgments = parse_acknowledgments(raw)
+            acknowledgments = read_acknowledgments(getattr(args, "acknowledgments", None))
             if args.command == "html":
                 now, until = time.time(), timestamp(args.until) if args.until else None
                 past = until is not None and until <= now  # Its page has no limits, since they are those of now.
