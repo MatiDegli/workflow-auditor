@@ -110,7 +110,7 @@ def started_as() -> str:
     name = os.path.basename(script)
     if name == "__main__.py":
         return f"{python} -m workflow_auditor"
-    if name != "workflow-auditor":
+    if name not in ("tokens-and-hours", "workflow-auditor"):  # The second is the earlier name; both are installed.
         return f"{python} {shlex.quote(script)}"
     found = shutil.which(name)
     try:

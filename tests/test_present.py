@@ -45,7 +45,7 @@ class PresentTests(unittest.TestCase):
         expected = json.dumps(report(self.store, replace(self.selection, since=None, until=None)), indent=2, ensure_ascii=False, allow_nan=False)+"\n"
         self.assertEqual(self.output(), expected)
         self.assertEqual(self.output("--format", "json", tty=True), expected)
-        self.assertIn("Workflow audit", self.output(tty=True))
+        self.assertIn("Tokens and hours", self.output(tty=True))
         target = self.root/"out"
         self.assertEqual(self.output("--output", str(target), tty=True), "")
         self.assertEqual(target.read_text(), expected)

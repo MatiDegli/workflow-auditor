@@ -31,7 +31,7 @@ from .visual_page import check_output, document, write
 
 UNPRICED_WORDS = {"model_not_in_price_book": "not in the price book", "missing_counter": "missing counter",
                   "speed_geo_mismatch": "speed or geo mismatch", "no_matching_tier": "no matching tier"}
-DB_HELP = "Default: history.sqlite of the tool's folder, ~/.workflow-auditor"
+DB_HELP = "Default: history.sqlite of the tool's folder, ~/.tokens-and-hours"
 # What a command reports as one JSON line with exit 2.
 FAILURES = (ValueError, OSError, TypeError, KeyError, sqlite3.OperationalError)
 
@@ -563,6 +563,9 @@ def overview() -> int:
     7 days."""
     command, sources, db = started_as(), folder.sources_file(), folder.database()
     first = not os.path.lexists(sources)
+    other = folder.unused()
+    if other:
+        say(other + ".")
     hidden = not_read(usual_folders())
     if hidden:
         say(f"Not read, no permission or not reachable: {', '.join(hidden)}.")
@@ -610,7 +613,7 @@ def overview() -> int:
     if not result["summary"]["events"]:
         page += f"\nNo events in these 7 days. For all the history: {command} report\n"
     page += (f"\nData: {folder.folder()}\n"
-             f"Visual page: {command} html --output workflow-auditor.html\n"
+             f"Visual page: {command} html --output tokens-and-hours.html\n"
              f"All history, by model: {command} report --group-by repo,model\n")
     if weekly:
         page += "\n" + "\n".join(weekly) + "\n"
@@ -630,14 +633,14 @@ def main(argv: list[str] | None = None) -> int:
         return quota_notes.main(argv[1:])
     parser = argparse.ArgumentParser(description="Offline multi-provider workflow accounting. No provider calls. "
                                      "Without a command: import the logs and print the last 7 days.")
-    parser.add_argument("--version", action="version", version=f"workflow-auditor {__version__} {__url__}")
+    parser.add_argument("--version", action="version", version=f"tokens-and-hours {__version__} {__url__}")
     commands = parser.add_subparsers(dest="command")  # Without one: overview().
     imp = commands.add_parser("ingest", help="Import registered local sources as accounting metadata")
     imp.add_argument("--config", type=Path, help="Give it with --db, or neither: sources.json of the tool's folder")
     imp.add_argument("--db", type=Path, help="Give it with --config, or neither: history.sqlite of the tool's folder")
     imp.add_argument("--full", action="store_true", help="Read every file again, not only those that changed")
     init = commands.add_parser("init-config", help="Write an editable source configuration; does not import")
-    init.add_argument("--output", type=Path, help="Default: sources.json of the tool's folder, ~/.workflow-auditor")
+    init.add_argument("--output", type=Path, help="Default: sources.json of the tool's folder, ~/.tokens-and-hours")
     for command in ("report", "compare", "series", "runs", "context", "categories"):
         sub = commands.add_parser(command)
         sub.add_argument("--db", type=Path, help=DB_HELP)

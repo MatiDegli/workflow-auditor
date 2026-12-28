@@ -138,15 +138,15 @@ class Store:
                 version = self.db.execute("SELECT value FROM metadata WHERE key='schema_version'").fetchone() if TABLES <= tables else None
                 # A writer takes a file that holds nothing: a creation that never committed leaves one.
                 if version is None and (objects or readonly):
-                    raise ValueError(f"Not a workflow-auditor database: {path}")
+                    raise ValueError(f"Not a tokens-and-hours database: {path}")
                 if version is not None and version[0] not in ("1", "2", SCHEMA):
                     if str(version[0]).isdecimal() and int(version[0]) > int(SCHEMA):
-                        raise ValueError(f"A newer version of workflow-auditor wrote this database (schema "
+                        raise ValueError(f"A newer version of tokens-and-hours wrote this database (schema "
                                          f"{version[0]}): upgrade to read it: {path}")
                     raise ValueError("Unsupported database schema")
                 if version is not None and version[0] != SCHEMA:
                     if readonly:
-                        raise ValueError("An earlier version of workflow-auditor wrote this database: run ingest once "
+                        raise ValueError("An earlier version of tokens-and-hours wrote this database: run ingest once "
                                          "to convert it. It is one way: copy the file first if you may go back to "
                                          f"that version: {path}")
                     self._convert(path, say)
@@ -736,7 +736,7 @@ class Store:
                     event = Event.from_data(data)
                 except TypeError as exc:
                     if fields := later_fields(data):
-                        raise ValueError(f"A newer version of workflow-auditor wrote to this database, or a row is damaged (field {', '.join(fields)}): "
+                        raise ValueError(f"A newer version of tokens-and-hours wrote to this database, or a row is damaged (field {', '.join(fields)}): "
                                          f"upgrade to read it: {self.path}") from exc
                     raise
                 grouped[event.key].append(event)

@@ -2,11 +2,11 @@
 
 How the tool finds logs, what each kind of log gives, and what happens when a file changes or is deleted.
 Commands are written as `python3 audit.py ...`, which runs from a checkout. With the tool installed, write
-`workflow-auditor ...` instead.
+`tokens-and-hours ...` instead.
 
 ## Importing your own logs
 
-`workflow-auditor` alone does the first of these when there are no sources yet, then the other two for
+`tokens-and-hours` alone does the first of these when there are no sources yet, then the other two for
 the last 7 days. Run them apart to edit the sources before importing, or to choose what to report:
 
 ```bash
@@ -15,14 +15,20 @@ python3 audit.py ingest
 python3 audit.py report
 ```
 
-These use the tool's own folder, `~/.workflow-auditor`. It holds `sources.json`, the configuration
+These use the tool's own folder, `~/.tokens-and-hours`. It holds `sources.json`, the configuration
 `init-config` writes, which you may edit (Windows roots, repository aliases, roles, price book), and
-`history.sqlite`, the database `ingest` fills. `note-quota` keeps `quota.jsonl` there. `WORKFLOW_AUDITOR_HOME` moves the folder: set it to an
+`history.sqlite`, the database `ingest` fills. `note-quota` keeps `quota.jsonl` there. `TOKENS_AND_HOURS_HOME` moves the folder: set it to an
 absolute path or one that starts with `~`, and move there everything the folder holds. To back it up,
 copy the whole folder. Do either while no `ingest` is running. To start over or remove your data,
 delete it; the database can keep history whose logs are gone, so that history can be lost. The
 `payments.json` that you write for `paid` is in that folder too: copy it first if you want to keep it.
 `init-config` makes the folder private to you; one that was already there keeps its permissions.
+
+Until 28 December 2026 the tool was called `workflow-auditor`. If you have the folder `~/.workflow-auditor` and
+no `~/.tokens-and-hours`, the tool goes on using it; to change its name, move it while no `ingest` is running.
+Do not make `~/.tokens-and-hours` beside it, for `payments.json` or anything else: the tool would then use the
+new folder, and says so when the earlier one holds a database.
+`WORKFLOW_AUDITOR_HOME` is still read when `TOKENS_AND_HOURS_HOME` is not set.
 
 A query or `html` without `--db` reads that database and says which on stderr.
 
@@ -35,7 +41,7 @@ python3 audit.py ingest --config my-sources.json --db data/my-workflow.sqlite
 python3 audit.py report --db data/my-workflow.sqlite --group-by repo,provider,role --format markdown
 ```
 
-`workflow-auditor` alone does not look for paths of your own: it makes the tool's folder and imports all the
+`tokens-and-hours` alone does not look for paths of your own: it makes the tool's folder and imports all the
 logs there, into a second database. If you already keep one, go on giving `--config` and `--db`.
 
 `init-config` registers the Claude Code and Codex folders it finds, by default `~/.claude/projects`

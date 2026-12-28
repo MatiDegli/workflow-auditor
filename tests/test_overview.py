@@ -79,7 +79,7 @@ class BareCommandTests(OverviewCase):
         self.assertEqual(json.loads(self.ok(*asked)[0])['summary'],
                          json.loads(self.ok('report', '--since', '2026-10-19T00:00:00Z',
                                             '--until', '2026-10-26T00:00:00Z')[0])['summary'])
-        self.assertIn(' html --output workflow-auditor.html\n', out)
+        self.assertIn(' html --output tokens-and-hours.html\n', out)
         self.assertNotIn('No events', out)
         sources = (self.own / 'sources.json').read_bytes()
         self.assertEqual(self.ok(), (out, ''))
@@ -137,8 +137,8 @@ class BareCommandTests(OverviewCase):
         record Claude's is said without its use or beside its reading, or a page without limits changed."""
         at = datetime(2026, 10, 20, 12, tzinfo=timezone.utc).timestamp()
         self.enterContext(mock.patch('time.time', return_value=at + 3600))
-        self.enterContext(mock.patch('workflow_auditor.quota.started_as', return_value='workflow-auditor'))
-        hint = 'Claude Code does not log its percentage; `workflow-auditor note-quota --help` shows how to record it'
+        self.enterContext(mock.patch('workflow_auditor.quota.started_as', return_value='tokens-and-hours'))
+        hint = 'Claude Code does not log its percentage; `tokens-and-hours note-quota --help` shows how to record it'
         self.assertTrue(self.ok()[0].endswith(' report --group-by repo,model\n\n' + hint + '\n'))
         limits = {'limit_id': 'codex', 'primary': {'used_percent': 3, 'window_minutes': 300, 'resets_at': at + 7200},
                   'secondary': {'used_percent': 57, 'window_minutes': 10080, 'resets_at': at + 94 * 3600}}
@@ -263,23 +263,26 @@ class BareCommandTests(OverviewCase):
     @unittest.skipIf(os.name != 'posix', 'needs a POSIX shell')
     def test_a_folder_name_the_locale_cannot_hold(self):
         """Fault: the page ends in UnicodeEncodeError."""
-        with mock.patch.dict(os.environ, {'WORKFLOW_AUDITOR_HOME': str(self.root / 'caf\u00e9'),
+        with mock.patch.dict(os.environ, {'TOKENS_AND_HOURS_HOME': str(self.root / 'caf\u00e9'),
                                           'PYTHONIOENCODING': 'ascii'}):
             run = self.process()
             out, err = run.communicate()
         self.assertEqual(run.returncode, 0, err)
         self.assertIn(b'caf\\xe9', out)
-        self.assertFalse(self.own.exists())  # WORKFLOW_AUDITOR_HOME is followed
+        self.assertFalse(self.own.exists())  # TOKENS_AND_HOURS_HOME is followed
 
     def test_the_suggested_commands_start_the_program_as_it_was_started(self):
         """Fault: a printed command does not run: wrong program, unquoted space, or a name not on PATH."""
-        script = self.root / 'a b' / 'workflow-auditor'
+        script = self.root / 'a b' / 'tokens-and-hours'
         script.parent.mkdir()
         script.touch()
+        earlier = script.with_name('workflow-auditor')
+        earlier.touch()
         for argv0, on_path, expected in (
                 ('/x/workflow_auditor/__main__.py', None, 'py -m workflow_auditor'),
                 ('a b/audit.py', None, "py 'a b/audit.py'"),
-                (str(script), str(script), 'workflow-auditor'),
+                (str(script), str(script), 'tokens-and-hours'),
+                (str(earlier), str(earlier), 'workflow-auditor'),
                 (str(script), None, shlex.quote(str(script)))):
             with self.subTest(argv0=argv0, on_path=on_path), mock.patch('sys.argv', [argv0]), \
                     mock.patch('sys.orig_argv', ['py']), mock.patch('shutil.which', return_value=on_path):
@@ -322,7 +325,7 @@ class BareCommandTests(OverviewCase):
         closed = self.process('2>&-')
         out = closed.communicate()[0]
         self.assertEqual(closed.returncode, 0)
-        self.assertTrue(out.startswith(b'Workflow audit'), out)
+        self.assertTrue(out.startswith(b'Tokens and hours'), out)
 
     @unittest.skipIf(os.name != 'posix', 'needs a POSIX shell')
     def test_two_runs_at_once(self):
@@ -333,7 +336,7 @@ class BareCommandTests(OverviewCase):
         for run in runs:
             out, err = run.communicate()
             self.assertEqual(run.returncode, 0, err)
-            self.assertIn(b'Workflow audit', out)
+            self.assertIn(b'Tokens and hours', out)
             self.assertNotIn(b'partial', out)
         self.assertEqual(self.events(), 41)
 

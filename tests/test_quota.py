@@ -207,7 +207,7 @@ class QuotaCase(UnchangedCase):
     def setUp(self):
         super().setUp()
         self.source["kind"] = "codex"
-        self.enterContext(mock.patch.dict(os.environ, {"HOME": str(self.root), "WORKFLOW_AUDITOR_HOME": str(self.root / "home")}))
+        self.enterContext(mock.patch.dict(os.environ, {"HOME": str(self.root), "TOKENS_AND_HOURS_HOME": str(self.root / "home")}))
 
     def run_quota(self, *argv, hours=100):
         out, err = io.StringIO(), io.StringIO()

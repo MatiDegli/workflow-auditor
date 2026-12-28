@@ -2,7 +2,7 @@
 
 What an agent-hour is, how copied history is found, where prices come from, and what a status means.
 
-workflow-auditor is not a continuous collector, a census of every repository on a machine, or a reconciliation
+tokens-and-hours is not a continuous collector, a census of every repository on a machine, or a reconciliation
 with invoices or subscription quota. Figures in list-price units are equivalents under a dated
 price book, not money charged.
 

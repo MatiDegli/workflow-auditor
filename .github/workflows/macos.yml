@@ -36,7 +36,7 @@ jobs:
           demo="$RUNNER_TEMP/demo"
           python demo_month.py "$demo/logs"
           cd "$demo"
-          workflow-auditor ingest --config logs/sources.json --db demo.sqlite
-          workflow-auditor report --db demo.sqlite --group-by provider,role --since 2026-11-21T00:00:00Z
-          workflow-auditor html --db demo.sqlite --labels logs/labels.json --output demo.html
+          tokens-and-hours ingest --config logs/sources.json --db demo.sqlite
+          tokens-and-hours report --db demo.sqlite --group-by provider,role --since 2026-11-21T00:00:00Z
+          tokens-and-hours html --db demo.sqlite --labels logs/labels.json --output demo.html
           test -s demo.html

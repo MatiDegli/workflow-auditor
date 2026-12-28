@@ -40,7 +40,7 @@ class SeriesCompareTests(unittest.TestCase):
 
     def test_auto(self):
         """Fault: series/compare auto ignores terminal/output or changes explicit JSON bytes."""
-        for command, title in (("series", "Workflow audit by"), ("compare", "Period comparison")):
+        for command, title in (("series", "Tokens and hours by"), ("compare", "Period comparison")):
             expected = self.output(command, "--format", "json", tty=True)
             self.assertEqual(self.output(command), expected)
             self.assertEqual(self.output(command, "--format", "auto"), expected)

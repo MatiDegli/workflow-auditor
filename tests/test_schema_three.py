@@ -141,7 +141,7 @@ class LaterVersionTests(LayoutCase):
                 with self.subTest(field, command=command), redirect_stderr(io.StringIO()) as err:
                     self.assertEqual(cli.main([command, "--db", str(self.db)]), 2)
                     self.assertEqual(json.loads(err.getvalue()), {"error": "ValueError", "message": (
-                        f"A newer version of workflow-auditor wrote to this database, or a row is damaged (field {field}): upgrade to read it: {self.db}")})
+                        f"A newer version of tokens-and-hours wrote to this database, or a row is damaged (field {field}): upgrade to read it: {self.db}")})
 
     def test_a_damaged_row_is_not_taken_for_a_later_version(self):
         """Fault: any row that cannot be read asks for an upgrade that would not help."""

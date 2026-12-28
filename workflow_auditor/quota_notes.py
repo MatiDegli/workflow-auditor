@@ -24,16 +24,17 @@ PAST = 2000  # Rows of past weeks that a cut keeps, a quarter of the file: 110 w
 DAY, FALL = 86400, 2  # Seconds; and points, as in quota.py, which is not imported here.
 TAIL = 1 << 14  # Bytes read to find the last row of a window; one that is not there is only written again.
 WAIT = {"typed": 2.0, "status_line": 0.2}  # Seconds for other writers, which need about a millisecond each.
-SETTING = '"statusLine": {"type": "command", "command": "workflow-auditor note-quota --status-line"}'
-PIPE = ("input=$(cat); printf %s \\\"$input\\\" | workflow-auditor note-quota --status-line >/dev/null; "
+SETTING = '"statusLine": {"type": "command", "command": "tokens-and-hours note-quota --status-line"}'
+PIPE = ("input=$(cat); printf %s \\\"$input\\\" | tokens-and-hours note-quota --status-line >/dev/null; "
         "printf %s \\\"$input\\\" | ~/.claude/statusline.sh")
 HELP = f"""Example, from what the provider's page shows (write your own percentage and next reset):
-  workflow-auditor note-quota --provider anthropic --used 35 --resets 2027-03-05T18:00+02:00
+  tokens-and-hours note-quota --provider anthropic --used 35 --resets 2027-03-05T18:00+02:00
 
 To record Claude Code's limits by itself, add this to ~/.claude/settings.json (this tool never edits it):
   {SETTING}
 If you already have a status line, for example ~/.claude/statusline.sh, keep it and use this instead:
-  {SETTING.replace("workflow-auditor note-quota --status-line", PIPE)}
+  {SETTING.replace("tokens-and-hours note-quota --status-line", PIPE)}
+If `tokens-and-hours` is not on your PATH, write there how you start it, with full paths.
 Only the percentages and resets of the 5-hour and 7-day limits are kept, in quota.jsonl of the tool's folder.
 """
 
@@ -265,7 +266,7 @@ def note(argv: list[str]) -> int:
         raise ValueError("Give --status-line alone: it reads the values from Claude Code")
     import argparse
     parser = argparse.ArgumentParser(
-        prog="workflow-auditor note-quota", description="Record how much of a provider's limit is used.",
+        prog="tokens-and-hours note-quota", description="Record how much of a provider's limit is used.",
         epilog=HELP, formatter_class=argparse.RawDescriptionHelpFormatter, allow_abbrev=False)
     parser.add_argument("--provider", required=True, help=", ".join(PROVIDERS))
     parser.add_argument("--used", required=True, help="Percentage used, such as 81")

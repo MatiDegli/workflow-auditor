@@ -38,7 +38,7 @@ class PricedOnce(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.folder = Path(folder.name)
-        self.enterContext(mock.patch.dict(os.environ, {'WORKFLOW_AUDITOR_HOME': folder.name}))  # Not the person's own readings.
+        self.enterContext(mock.patch.dict(os.environ, {'TOKENS_AND_HOURS_HOME': folder.name}))  # Not the person's own readings.
         self.store = Store(self.folder / 'db')
         self.addCleanup(self.store.close)
         self.store.put_config({'sources': [{'name': 's', 'kind': 'claude'}], 'prices': BOOK}, {'state': 'complete'})

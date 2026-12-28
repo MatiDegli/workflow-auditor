@@ -392,7 +392,7 @@ def text_report(result, width=100, color=False, unicode=True, notice="", book=No
     cov, sel = result["coverage"], result["selection"]
     partial = result["status"] == "partial"
     names = short_names({g["group"]["repo"] for g in result["groups"] if "repo" in g["group"]} | set(sel["repos"]))
-    out = [style("Workflow audit", "1", color), ""]
+    out = [style("Tokens and hours", "1", color), ""]
 
     block = blocks(out, width, color, unicode)
 
@@ -458,7 +458,7 @@ def text_series(result, width=100, color=False, unicode=True, book=None):
         for i, row in enumerate(period.get("groups", []) or [period["summary"]]):
             group_cells = [names.get(v, v) if k == "repo" and isinstance(v, str) else UNKNOWN if v is None else v for k in keys for v in [row.get("group", {}).get(k)]] if "group" in row else [""] * len(keys)
             rows.append(([start + ("*" if period["clipped"] else "") if i == 0 else "", status] + group_cells + metric_cells(row, period["status"] == "partial", units)))
-    out = [style("Workflow audit by " + clean(result["every"]), "1", color), ""]
+    out = [style("Tokens and hours by " + clean(result["every"]), "1", color), ""]
     block = blocks(out, width, color, unicode)
     block("Range", f"{when(result['since_utc'])} → {when(result['until_exclusive_utc'])}")
     block("Zone", result["tz"])

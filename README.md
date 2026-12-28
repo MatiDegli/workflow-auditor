@@ -1,6 +1,6 @@
-# workflow-auditor
+# tokens-and-hours
 
-**Where did my agents' hours and tokens go?** workflow-auditor reads the logs that Claude Code and Codex
+**Where did my agents' hours and tokens go?** tokens-and-hours reads the logs that Claude Code and Codex
 already leave on your machine and says, in one report, how long your agents worked, on what, and what that
 use costs at list price. It works offline, never changes a log and never stores your prompts.
 
@@ -19,27 +19,27 @@ With [uv](https://docs.astral.sh/uv/), from this repository (it is not on PyPI y
 uv tool install --python 3.14 git+https://github.com/MatiDegli/workflow-auditor
 ```
 
-If the shell then does not find `workflow-auditor`, run `uv tool update-shell` and open a new one. Linux, WSL
+If the shell then does not find `tokens-and-hours`, run `uv tool update-shell` and open a new one. Linux, WSL
 and macOS; on macOS only the automatic tests run, with invented data, and native Windows is not supported. It
 needs Python 3.11 or later and nothing else; 3.14 also reads the logs that Codex has compressed.
 
 You can also run it without installing: clone the repository and write `python3 audit.py` where this page
-says `workflow-auditor`. [Other ways to install][install].
+says `tokens-and-hours`. [Other ways to install][install].
 
 ## One command
 
 ```bash
-workflow-auditor
+tokens-and-hours
 ```
 
-It imports your Claude Code and Codex logs into `~/.workflow-auditor` and prints the last 7 days, by
+It imports your Claude Code and Codex logs into `~/.tokens-and-hours` and prints the last 7 days, by
 repository, provider and role. The first run reads all your history, so it can take long; a later run reads only
 the files that changed. A Git worktree counts as its main repository, and work keeps its repository after you
 delete the folder. Work in a folder that is not in Git, or that was gone before the first import, shows as
 `unattributed`; [you can name it][repositories]. To get the page in the picture, open the file this writes:
 
 ```bash
-workflow-auditor html --output workflow-auditor.html
+tokens-and-hours html --output tokens-and-hours.html
 ```
 
 To see a report before you read your own logs, make the one in the picture (the same four weeks), from a clone:
@@ -53,7 +53,7 @@ python3 audit.py report --db data/demo.sqlite --group-by provider,role --since 2
 ```
 
 ```text
-Workflow audit
+Tokens and hours
 
 Window      since Sat Nov 21 2026 00:00 UTC
 Status      ready, some metrics missing
@@ -105,14 +105,14 @@ What it does not know, it says: the price lists have no price for GLM, so its co
 
 | Command | What it gives |
 | --- | --- |
-| `workflow-auditor` | Imports what changed and prints the last 7 days, and the weekly limits it knows |
-| `workflow-auditor html --output FILE` | The visual report; add `--hide-names` before you share it |
-| `workflow-auditor report --group-by repo,model` | All history, grouped as you choose |
-| `workflow-auditor series --since DATE --until DATE --every day` | The same figures per day; also `1h`, `week` or `month` |
-| `workflow-auditor runs --format markdown` | The runs with the highest list price |
-| `workflow-auditor outcomes --git FOLDER` | What each merged branch of a repository took, in agent-hours and list price, when your agents [carry a mark][outcomes] such as `[write feature/login]` |
-| `workflow-auditor quota` | How much of each limit is used, when it would run out, and what used it |
-| `workflow-auditor paid` | What you paid each provider, from [a file that you write][paid], and the list price of the use for each unit of what the dates cost |
+| `tokens-and-hours` | Imports what changed and prints the last 7 days, and the weekly limits it knows |
+| `tokens-and-hours html --output FILE` | The visual report; add `--hide-names` before you share it |
+| `tokens-and-hours report --group-by repo,model` | All history, grouped as you choose |
+| `tokens-and-hours series --since DATE --until DATE --every day` | The same figures per day; also `1h`, `week` or `month` |
+| `tokens-and-hours runs --format markdown` | The runs with the highest list price |
+| `tokens-and-hours outcomes --git FOLDER` | What each merged branch of a repository took, in agent-hours and list price, when your agents [carry a mark][outcomes] such as `[write feature/login]` |
+| `tokens-and-hours quota` | How much of each limit is used, when it would run out, and what used it |
+| `tokens-and-hours paid` | What you paid each provider, from [a file that you write][paid], and the list price of the use for each unit of what the dates cost |
 
 A `DATE` has a time and a zone, such as `2026-10-20T00:00:00Z`. [All the commands][commands] also covers
 comparing two periods, your own task labels, the size of requests and the price of cached tokens.
@@ -128,7 +128,7 @@ issue in a small file and pass it with `--acknowledgments`: [how to write that f
   [register them][sources]: GLM attempt reports, for example. It never changes a log. Only `paid` reads your file of
   payments, and only `outcomes` reads the merges of a Git repository, the one that you name with `--git`; neither
   stores anything of what it reads there.
-- **It keeps**, in a database in `~/.workflow-auditor`: token counts, times, models, providers, roles, service
+- **It keeps**, in a database in `~/.tokens-and-hours`: token counts, times, models, providers, roles, service
   speed and region, costs that a client recorded, repository names, session and agent identifiers, the stage and
   the branch of a mark such as `[write feature/login]` in an agent's description, and nothing else of that
   description, and paths of working folders; the path, size, dates and hash of each log, and which lines it could

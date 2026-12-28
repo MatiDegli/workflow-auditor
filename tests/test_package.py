@@ -48,7 +48,7 @@ class PackageTests(unittest.TestCase):
         """Fault: --version or the project's metadata disagree with the package."""
         done = self.run_copy('--version')
         self.assertEqual((done.returncode, done.stdout),
-                         (0, f'workflow-auditor {workflow_auditor.__version__} {workflow_auditor.__url__}\n'))
+                         (0, f'tokens-and-hours {workflow_auditor.__version__} {workflow_auditor.__url__}\n'))
         project = tomllib.loads((REPO / 'pyproject.toml').read_text(encoding='utf-8'))
         self.assertEqual(project['project']['urls']['Homepage'], workflow_auditor.__url__)
         self.assertEqual(project['tool']['setuptools']['dynamic']['version']['attr'], 'workflow_auditor.__version__')

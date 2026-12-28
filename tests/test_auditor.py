@@ -802,7 +802,7 @@ class DatabasePathTests(unittest.TestCase):
         periods=['--before-start','2026-10-20T00:00:00Z','--before-end','2026-10-20T12:00:00Z',
                  '--after-start','2026-10-20T12:00:00Z','--after-end','2026-10-21T00:00:00Z']
         for path,message in ((self.root/'absent.sqlite','does not exist'),(self.text,'Not an SQLite database'),
-                             (self.foreign,'Not a workflow-auditor database')):
+                             (self.foreign,'Not a tokens-and-hours database')):
             for argv in (['report','--db',path],['compare','--db',path,*periods]):
                 with self.subTest(path=path.name,command=argv[0]):
                     before=self.state(path)
@@ -862,7 +862,7 @@ class DatabasePathTests(unittest.TestCase):
         """Fault: a reader adopts an empty file, or a writer one that holds only a view."""
         empty = self.root / 'empty.sqlite'
         empty.touch()
-        self.assertIn('Not a workflow-auditor database', self.cli('report', '--db', empty)[1])
+        self.assertIn('Not a tokens-and-hours database', self.cli('report', '--db', empty)[1])
         self.assertEqual(empty.read_bytes(), b'')
         view = self.root / 'view.sqlite'
         with closing(sqlite3.connect(view)) as db, db:
@@ -912,7 +912,7 @@ os._exit(0)"""],check=True)  # A writer killed mid-transaction leaves a hot jour
 
     def test_validate_history_reports_missing_or_foreign_snapshot_plainly(self):
         script=Path(__file__).resolve().parent.parent/'validate_history.py'
-        for db,message in ((self.root/'absent.sqlite','No snapshot'),(self.foreign,'Not a workflow-auditor database')):
+        for db,message in ((self.root/'absent.sqlite','No snapshot'),(self.foreign,'Not a tokens-and-hours database')):
             with self.subTest(db=db.name):
                 before=self.state(db)
                 out=subprocess.run([sys.executable,str(script),'--db',str(db)],capture_output=True,text=True,cwd=self.root)

@@ -3,19 +3,30 @@ requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "workflow-auditor"
+name = "tokens-and-hours"
 dynamic = ["version"]
-description = "Offline audit of AI coding-agent workflows: usage, list-price equivalents and agent-hours"
+description = "Where your coding agents' hours and tokens went: an offline report from the logs of Claude Code and Codex"
 readme = "README.md"
 requires-python = ">=3.11"
-license = "MIT"
+license = "MIT AND OFL-1.1"  # The second is the font of the page, workflow_auditor/page/inter
 dependencies = []
+keywords = ["claude-code", "codex", "tokens", "usage", "cost", "agent-hours"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3 :: Only",
+    "Topic :: Software Development",
+]
 
 [project.urls]
 Homepage = "https://github.com/MatiDegli/workflow-auditor"
 
 [project.scripts]
-workflow-auditor = "workflow_auditor.__main__:main"
+tokens-and-hours = "workflow_auditor.__main__:main"
+workflow-auditor = "workflow_auditor.__main__:main"  # The earlier name
 
 [tool.setuptools]
 packages = ["workflow_auditor"]

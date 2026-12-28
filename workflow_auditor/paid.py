@@ -528,7 +528,7 @@ def options(command: argparse.ArgumentParser, db_help: str) -> None:
     command.add_argument("--tz", default="UTC", help="Zone that says which day is today: IANA name or fixed offset; write a "
                          "negative offset attached: --tz=-03:00")
     command.add_argument("--provider", help="Only this one, as the file names it")
-    command.add_argument("--file", type=Path, help="Your payments (default: payments.json of the tool's folder, ~/.workflow-auditor)")
+    command.add_argument("--file", type=Path, help="Your payments (default: payments.json of the tool's folder, ~/.tokens-and-hours)")
     command.add_argument("--db", type=Path, help=db_help + ". Only the logged use comes from it")
     command.add_argument("--acknowledgments", type=Path, help="Explicit source-issue acknowledgments file, as for report")
     command.add_argument("--format", choices=("text", "json"), default="text")

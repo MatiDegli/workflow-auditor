@@ -2,7 +2,7 @@
 
 ## Install
 
-Installing is optional: `python3 audit.py ...` runs from a checkout. To get a `workflow-auditor`
+Installing is optional: `python3 audit.py ...` runs from a checkout. To get a `tokens-and-hours`
 command that takes the same arguments, use one of these:
 
 ```bash
@@ -15,6 +15,11 @@ not on PyPI yet. Python 3.14 is recommended because it reads the compressed Code
 it they are left out and the report is `partial`. Linux, WSL and macOS (see
 [the checks](#requirements-and-checks)). Native Windows is not supported. After you delete or update a checkout, a `build/` folder left by an
 earlier installation can carry old files: delete it before installing again.
+
+Until 28 December 2026 the package and its command were called `workflow-auditor`. That command is still
+installed and does the same. If you installed the old package, remove it before you install this one, with
+`uv tool uninstall`, `pipx uninstall` or `pip uninstall` and the name `workflow-auditor`; your data stays where
+it is. An `upgrade` does not cross the change of name.
 
 ## Requirements and checks
 

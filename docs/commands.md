@@ -2,7 +2,7 @@
 
 What each command prints and how to choose what it covers.
 Commands are written as `python3 audit.py ...`, which runs from a checkout. With the tool installed, write
-`workflow-auditor ...` instead.
+`tokens-and-hours ...` instead.
 `python3 audit.py COMMAND --help` lists every option.
 
 | Command | What it gives |
@@ -24,10 +24,10 @@ Commands are written as `python3 audit.py ...`, which runs from a checkout. With
 ## One command
 
 ```bash
-workflow-auditor    # or, from a checkout: python3 audit.py
+tokens-and-hours    # or, from a checkout: python3 audit.py
 ```
 
-It imports your Claude Code and Codex logs into `~/.workflow-auditor` and prints the last 7 days, in
+It imports your Claude Code and Codex logs into `~/.tokens-and-hours` and prints the last 7 days, in
 UTC days with today included, by repository, provider and role. An invented example:
 
 ```text
@@ -39,12 +39,12 @@ example-app  anthropic  lead          12      2.0    1.9M   14.4K  1.22–1.51  
 example-app  anthropic  reviewer       6      1.0  960.0K    7.2K  0.31–0.38              —
 example-app  openai     lead           6      1.0  240.0K    5.4K          —          19.20
 ...
-Data: /home/you/.workflow-auditor
-Visual page: workflow-auditor html --output workflow-auditor.html
-All history, by model: workflow-auditor report --group-by repo,model
+Data: /home/you/.tokens-and-hours
+Visual page: tokens-and-hours html --output tokens-and-hours.html
+All history, by model: tokens-and-hours report --group-by repo,model
 
 Codex, weekly limit      57% used, 44% of the week gone: 13 points above an even pace
-Claude Code does not log its percentage; `workflow-auditor note-quota --help` shows how to record it
+Claude Code does not log its percentage; `tokens-and-hours note-quota --help` shows how to record it
 ```
 
 The last lines are the weekly limits that are known; [`quota`](#how-much-of-a-limit-is-used) says more.
@@ -590,7 +590,7 @@ After an update, the next `ingest` reads each log that still exists once and fin
 
 `paid` says what you paid each provider in some dates, what those dates cost, and the list price of the logged use for each unit
 of that cost. No log holds what you paid, so you write it in a file: `payments.json` in the tool's folder
-(`~/.workflow-auditor`), or another one with `--file`. An example with invented amounts:
+(`~/.tokens-and-hours`, or the one on the `Data:` line of the command alone), or another one with `--file`. An example with invented amounts:
 
 ```json
 {"schema": "workflow_auditor.payments.v1", "payments": [
@@ -690,7 +690,7 @@ In `list_per_unit_paid`, `max` is `null` when the figure is only a minimum, and 
 
 **Keep the file private.** The tool never writes it, and no other command reads it: no amount reaches the database, `report` or the
 visual report, and no error message repeats one. Keep it out of repositories, and make it readable only by you
-(`chmod 600 ~/.workflow-auditor/payments.json`). What `paid` prints holds your amounts.
+(`chmod 600 ~/.tokens-and-hours/payments.json`). What `paid` prints holds your amounts.
 
 ## List estimate by token category
 

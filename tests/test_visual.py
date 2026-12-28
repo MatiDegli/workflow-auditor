@@ -66,7 +66,7 @@ class FiguresCase(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.enterContext(mock.patch.dict(os.environ, {'WORKFLOW_AUDITOR_HOME': self.tmp.name}))  # Not the person's own readings.
+        self.enterContext(mock.patch.dict(os.environ, {'TOKENS_AND_HOURS_HOME': self.tmp.name}))  # Not the person's own readings.
         self.store = Store(Path(self.tmp.name) / 'audit.sqlite')
         self.addCleanup(self.store.close)
         self.store.put_config({'sources': [{'name': 'test'}], 'prices': BOOK})

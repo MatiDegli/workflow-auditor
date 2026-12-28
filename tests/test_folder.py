@@ -1,5 +1,6 @@
 """The tool's own folder, used when a path is left out. Every test here has a HOME of its own."""
 from contextlib import redirect_stderr, redirect_stdout
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 import io
@@ -26,7 +27,7 @@ class FolderCase(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name).resolve()
         self.home = self.root / 'home'
-        self.own = self.home / '.workflow-auditor'
+        self.own = self.home / '.tokens-and-hours'
         session = self.home / '.claude/projects/one'
         session.mkdir(parents=True)
         usage = {'input_tokens': 10, 'cache_creation_input_tokens': 0, 'cache_read_input_tokens': 0,
@@ -34,7 +35,7 @@ class FolderCase(unittest.TestCase):
         (session / 's1.jsonl').write_text(json.dumps(
             {'type': 'assistant', 'timestamp': '2026-10-20T12:00:00Z', 'sessionId': 's1', 'requestId': 'r1',
              'message': {'id': 'm1', 'model': 'claude-fable-5-2', 'usage': usage}}) + '\n')
-        env = mock.patch.dict(os.environ, {'HOME': str(self.home), 'WORKFLOW_AUDITOR_HOME': '',
+        env = mock.patch.dict(os.environ, {'HOME': str(self.home), 'TOKENS_AND_HOURS_HOME': '', 'WORKFLOW_AUDITOR_HOME': '',
                                            'CLAUDE_CONFIG_DIR': '', 'CODEX_HOME': ''})
         env.start()
         self.addCleanup(env.stop)
@@ -66,22 +67,59 @@ class FolderTests(FolderCase):
         """Fault: the folder depends on where one stands, or the variable is not followed."""
         self.assertEqual(folder.folder(), self.own)
         for value, expected in (('~/elsewhere', self.home / 'elsewhere'), (str(self.root / 'x'), self.root / 'x')):
-            with mock.patch.dict(os.environ, {'WORKFLOW_AUDITOR_HOME': value}):
+            with mock.patch.dict(os.environ, {'TOKENS_AND_HOURS_HOME': value}):
                 self.assertEqual(folder.sources_file(), expected / 'sources.json')
                 self.assertEqual(folder.database(), expected / 'history.sqlite')
-        with mock.patch.dict(os.environ, {'WORKFLOW_AUDITOR_HOME': 'relative'}):
+        with mock.patch.dict(os.environ, {'TOKENS_AND_HOURS_HOME': 'relative'}):
             for argv in (('init-config',), ('ingest',), ('report',)):
                 self.assertIn('must be an absolute path', self.refused(*argv))
         self.assertFalse(Path('relative').exists())
-        with mock.patch.dict(os.environ, {'WORKFLOW_AUDITOR_HOME': '~0no-such-user/x'}):
+        with mock.patch.dict(os.environ, {'TOKENS_AND_HOURS_HOME': '~0no-such-user/x'}):
             self.assertIn('no home folder for ~0no-such-user/x', self.refused('init-config'))
+
+    def test_the_folder_and_the_variable_of_the_earlier_name_still_work(self):
+        """Fault: after the change of name, the history of the person seems lost, or an old folder hides the new one."""
+        earlier = self.home / '.workflow-auditor'
+        earlier.write_text('')  # Not a folder.
+        self.assertEqual(folder.folder(), self.own)
+        earlier.unlink()
+        earlier.mkdir()
+        self.filled()
+        self.assertEqual(self.ok('report')[1], f'Database: {earlier}/history.sqlite\n')
+        self.assertFalse(self.own.exists())
+        self.own.symlink_to(self.root / 'away')  # The new name wins, also as a link whose target is not there.
+        self.assertEqual(folder.folder(), self.own)
+        self.own.unlink()
+        self.own.mkdir()
+        self.assertEqual(folder.folder(), self.own)
+        self.assertIn(f'{earlier}, the folder of the tool\'s earlier name, holds a database', self.refused('report'))
+        code, _, err = self.cli()
+        self.assertEqual(code, 0, err)
+        self.assertIn(f'set TOKENS_AND_HOURS_HOME to {earlier}.\n', err)
+        with mock.patch.dict(os.environ, {'TOKENS_AND_HOURS_HOME': str(earlier)}):
+            self.assertEqual(self.ok('report')[1], f'Database: {earlier}/history.sqlite\n')
+        with mock.patch.dict(os.environ, {'WORKFLOW_AUDITOR_HOME': str(self.root / 'x')}):
+            self.assertEqual(folder.folder(), self.root / 'x')
+            with mock.patch.dict(os.environ, {'TOKENS_AND_HOURS_HOME': str(self.root / 'y')}):
+                self.assertEqual(folder.folder(), self.root / 'y')
+        with mock.patch.dict(os.environ, {'WORKFLOW_AUDITOR_HOME': 'relative'}):
+            self.assertIn('WORKFLOW_AUDITOR_HOME must be an absolute path', self.refused('report'))
+
+    def test_an_earlier_folder_on_a_disk_that_is_away_is_not_replaced(self):
+        """Fault: one unattended reading while the disk is away makes a new folder, which then hides the history."""
+        earlier = self.home / '.workflow-auditor'
+        earlier.symlink_to(self.root / 'disk')
+        soon = (datetime.now(timezone.utc) + timedelta(days=2)).isoformat(timespec='seconds')
+        self.assertIn(f'{earlier} is not a folder', self.cli('note-quota', '--provider', 'anthropic', '--used', '35',
+                                                             '--resets', soon)[2])
+        self.assertFalse(self.own.exists())
 
     def test_a_linked_folder_is_named_as_written(self):
         """Fault: the person reads a path they never gave."""
         (self.root / 'real').mkdir()
         link = self.root / 'link'
         link.symlink_to(self.root / 'real')
-        with mock.patch.dict(os.environ, {'WORKFLOW_AUDITOR_HOME': str(link)}):
+        with mock.patch.dict(os.environ, {'TOKENS_AND_HOURS_HOME': str(link)}):
             self.filled()
             self.assertEqual(self.ok('report')[1], f'Database: {link}/history.sqlite\n')
         self.assertTrue((self.root / 'real/history.sqlite').is_file())
@@ -89,13 +127,13 @@ class FolderTests(FolderCase):
     def test_a_machine_without_a_home_folder(self):
         """Fault: a traceback, or a folder made at the root of the file system."""
         for moved in ('', '~/x', '~'):
-            with mock.patch.dict(os.environ, {'HOME': '', 'WORKFLOW_AUDITOR_HOME': moved}):
+            with mock.patch.dict(os.environ, {'HOME': '', 'TOKENS_AND_HOURS_HOME': moved}):
                 self.assertIn('no home folder', self.refused('report'))
         del os.environ['HOME']  # the patch of setUp puts it back
         with mock.patch('pwd.getpwuid', side_effect=KeyError):
             for argv in (('init-config',), ('ingest',), ('report',)):
                 self.assertIn('no home folder', self.refused(*argv))
-            with mock.patch.dict(os.environ, {'WORKFLOW_AUDITOR_HOME': str(self.root / 'moved')}):
+            with mock.patch.dict(os.environ, {'TOKENS_AND_HOURS_HOME': str(self.root / 'moved')}):
                 self.assertIn('no home folder', self.refused('init-config'))  # the usual log folders are under it
         self.assertFalse((self.root / 'moved').exists())
 
@@ -109,13 +147,13 @@ class InitAndIngestTests(FolderCase):
         self.assertEqual(printed['config'], str(self.own / 'sources.json'))
         self.assertEqual(self.own.stat().st_mode & 0o777, 0o700)
         self.assertEqual(json.loads((self.own / 'sources.json').read_text())['price_book'], 'in-force')
-        with mock.patch.dict(os.environ, {'WORKFLOW_AUDITOR_HOME': str(self.root / 'a/b')}):
+        with mock.patch.dict(os.environ, {'TOKENS_AND_HOURS_HOME': str(self.root / 'a/b')}):
             self.ok('init-config')
         self.assertEqual((self.root / 'a/b').stat().st_mode & 0o777, 0o700)
         moved = self.root / 'moved'
         moved.mkdir()
         moved.chmod(0o755)
-        with mock.patch.dict(os.environ, {'WORKFLOW_AUDITOR_HOME': str(moved)}):
+        with mock.patch.dict(os.environ, {'TOKENS_AND_HOURS_HOME': str(moved)}):
             self.ok('init-config')
         self.assertEqual(moved.stat().st_mode & 0o777, 0o755)
         self.assertTrue((moved / 'sources.json').is_file())
@@ -170,9 +208,9 @@ class InitAndIngestTests(FolderCase):
         locked.mkdir()
         self.addCleanup(locked.chmod, 0o700)
         locked.chmod(0o500)
-        with mock.patch.dict(os.environ, {'WORKFLOW_AUDITOR_HOME': str(locked / 'new')}):
+        with mock.patch.dict(os.environ, {'TOKENS_AND_HOURS_HOME': str(locked / 'new')}):
             self.assertIn('Cannot make the folder', self.refused('init-config'))
-        with mock.patch.dict(os.environ, {'WORKFLOW_AUDITOR_HOME': str(locked)}):
+        with mock.patch.dict(os.environ, {'TOKENS_AND_HOURS_HOME': str(locked)}):
             self.assertIn('Cannot write', self.refused('init-config'))
             locked.chmod(0o000)
             self.assertIn('Cannot write', self.refused('init-config'))
@@ -272,7 +310,7 @@ class QueryTests(FolderCase):
         """Fault: a newer database reads as broken."""
         self.filled()
         db = self.own / 'history.sqlite'
-        for version, words in (('4', 'A newer version of workflow-auditor wrote this database'),
+        for version, words in (('4', 'A newer version of tokens-and-hours wrote this database'),
                                ('other', 'Unsupported database schema')):
             connection = sqlite3.connect(db)
             connection.execute("UPDATE metadata SET value=? WHERE key='schema_version'", (version,))

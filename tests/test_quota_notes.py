@@ -309,7 +309,7 @@ class NoteQuotaTests(FolderCase):
     def test_it_loads_nothing_of_the_reports(self):
         """Fault: every refresh of the status line pays for the import of the reports."""
         project = tomllib.loads((REPO / 'pyproject.toml').read_text())
-        self.assertEqual(project['project']['scripts']['workflow-auditor'], 'workflow_auditor.__main__:main')
+        self.assertEqual(project['project']['scripts'], dict.fromkeys(('tokens-and-hours', 'workflow-auditor'), 'workflow_auditor.__main__:main'))
         code = ('import sys; sys.argv[1:] = ["note-quota", "--status-line"]; from workflow_auditor.__main__ import main; main();'
                 'print(*sorted(m for m in sys.modules if m.startswith("workflow_auditor.") or m in ("argparse", "sqlite3")))')
         self.assertEqual(self.status(b'', sys.executable, '-c', code).split(),
@@ -320,7 +320,7 @@ class NoteQuotaTests(FolderCase):
         done = subprocess.run([sys.executable, '-m', 'workflow_auditor', 'note-quota', '--help'], cwd=REPO, capture_output=True, text=True)
         alone, piped = (json.loads('{' + line + '}')['statusLine']['command']
                         for line in done.stdout.splitlines() if line.startswith('  "'))
-        for path, text in ((self.root / 'workflow-auditor', f'exec "{sys.executable}" -m workflow_auditor "$@"'),
+        for path, text in ((self.root / 'tokens-and-hours', f'exec "{sys.executable}" -m workflow_auditor "$@"'),
                            (self.home / '.claude/statusline.sh', "printf mine:; wc -c | tr -d ' '")):
             path.write_text('#!/bin/sh\n' + text + '\n')
             path.chmod(0o755)
