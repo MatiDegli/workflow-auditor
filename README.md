@@ -20,8 +20,8 @@ uv tool install --python 3.14 git+https://github.com/MatiDegli/workflow-auditor
 ```
 
 If the shell then does not find `workflow-auditor`, run `uv tool update-shell` and open a new one. Linux, WSL
-and macOS; macOS is not tested, and native Windows is not supported. It needs Python 3.11 or later and
-nothing else; 3.14 also reads the logs that Codex has compressed.
+and macOS; on macOS only the automatic tests run, with invented data, and native Windows is not supported. It
+needs Python 3.11 or later and nothing else; 3.14 also reads the logs that Codex has compressed.
 
 You can also run it without installing: clone the repository and write `python3 audit.py` where this page
 says `workflow-auditor`. [Other ways to install][install].

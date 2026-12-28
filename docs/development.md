@@ -12,8 +12,8 @@ uv tool install --python 3.14 git+https://github.com/MatiDegli/workflow-auditor
 
 `pipx install`, or `pip install` in a virtual environment, takes the same checkout or Git URL. It is
 not on PyPI yet. Python 3.14 is recommended because it reads the compressed Codex rollouts; without
-it they are left out and the report is `partial`. Linux, WSL and macOS; macOS is not tested. Native
-Windows is not supported. After you delete or update a checkout, a `build/` folder left by an
+it they are left out and the report is `partial`. Linux, WSL and macOS (see
+[the checks](#requirements-and-checks)). Native Windows is not supported. After you delete or update a checkout, a `build/` folder left by an
 earlier installation can carry old files: delete it before installing again.
 
 ## Requirements and checks
@@ -25,6 +25,10 @@ Linux and WSL2. From the repository root:
 python3 -m unittest discover -s tests
 python3 demo_parallelism.py
 ```
+
+On every push to `main`, GitHub runs the tests on macOS 26 (Apple silicon) with Python 3.11, 3.12 and 3.14,
+then installs the command and makes a report of invented logs (`.github/workflows/macos.yml`). Nobody has
+tried real logs on macOS yet.
 
 `demo_parallelism.py` reproduces the [agent-hour](accounting.md#agent-hours) example with synthetic events.
 `demo_month.py FOLDER` writes eight weeks of invented Claude Code, Codex and GLM logs to a new or empty folder,
