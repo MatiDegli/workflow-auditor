@@ -1,0 +1,42 @@
+# The tests and one report with invented data on macOS, which the author has no machine for.
+name: macOS
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  test:
+    name: Python ${{ matrix.python }}
+    runs-on: macos-26
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.12", "3.14"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Tests
+        run: python -m unittest discover -s tests
+      - name: Install the command
+        if: ${{ !cancelled() }}
+        run: python -m pip install --disable-pip-version-check .
+      - name: A report with invented data
+        if: ${{ !cancelled() }}
+        run: |
+          demo="$RUNNER_TEMP/demo"
+          python demo_month.py "$demo/logs"
+          cd "$demo"
+          workflow-auditor ingest --config logs/sources.json --db demo.sqlite
+          workflow-auditor report --db demo.sqlite --group-by provider,role --since 2026-11-21T00:00:00Z
+          workflow-auditor html --db demo.sqlite --labels logs/labels.json --output demo.html
+          test -s demo.html
