@@ -19,7 +19,8 @@ frozen_output.declare('retention_reporting', SERIALIZATIONS)
 class ReportingTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(); self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name); self.logs = self.root/'logs'; self.logs.mkdir()
+        self.root = Path(self.tmp.name).resolve()  # The tool stores resolved paths, and macOS links its temporary folder.
+        self.logs = self.root/'logs'; self.logs.mkdir()
         self.path = self.logs/'a.jsonl'; self.write()
         self.source = {'name': 'test', 'kind': 'normalized', 'roots': [str(self.logs)]}
         self.config = {'sources': [self.source]}

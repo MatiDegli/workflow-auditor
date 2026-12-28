@@ -226,9 +226,14 @@ def check(repo: Path, terms: list[tuple[int, re.Pattern]]) -> list[str]:
 
 
 def inside(path: Path, repo: Path) -> bool:
-    """Whether path lies in repo, as written or with symbolic links resolved."""
-    places = {Path(os.path.abspath(repo)), repo.resolve()}
-    return any(p == r or r in p.parents for p in (Path(os.path.abspath(path)), path.resolve()) for r in places)
+    """Whether path, as written or with its links resolved, is repo or lies in it. The folders themselves are compared,
+    not their names: a link or, on some disks, other capitals give one folder several names."""
+    def same(folder: Path) -> bool:
+        try:
+            return os.path.samefile(folder, repo)
+        except OSError:
+            return False
+    return any(same(folder) for p in map(Path, (os.path.abspath(path), os.path.realpath(path))) for folder in (p, *p.parents))
 
 
 def toplevel(repo: Path) -> Path:

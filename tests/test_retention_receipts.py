@@ -111,7 +111,7 @@ def serializations(root):
 class ReceiptTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        self.root = Path(self.tmp.name)
+        self.root = Path(self.tmp.name).resolve()  # The tool stores resolved paths, and macOS links its temporary folder.
         self.store = Store(self.root/'test.sqlite')
         self.cwd = self.root/'repo'
         self.cwd.mkdir()

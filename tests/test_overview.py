@@ -173,7 +173,8 @@ class BareCommandTests(OverviewCase):
         self.assertRegex(self.ok()[1], r'\ACannot read what note-quota recorded: .* is not a regular file.*\n\Z')
         read, write = os.pipe()
         os.close(read)
-        with open(write, 'wb') as cut, open('/dev/full', 'wb') as full:
+        full = '/dev/full' if os.path.exists('/dev/full') else os.devnull  # macOS has no full device.
+        with open(write, 'wb') as cut, open(full, 'wb') as full:
             for stderr in (cut, full):
                 run = subprocess.run([sys.executable, 'audit.py'], cwd=REPO, stdout=subprocess.PIPE, stderr=stderr, timeout=60)
                 self.assertEqual((run.returncode, run.stdout.count(b'\nVisual page: ')), (0, 1))

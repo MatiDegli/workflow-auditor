@@ -15,7 +15,7 @@ CLAUDE_ROOT, CODEX_ROOT = '~/.claude/projects', '~/.codex/sessions'
 class InitConfigTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        self.root = Path(self.tmp.name)
+        self.root = Path(self.tmp.name).resolve()  # As os.getcwd() gives it; macOS links its temporary folder.
         self.home = self.root / 'home'
         self.home.mkdir()
 

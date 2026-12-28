@@ -321,7 +321,7 @@ class NoteQuotaTests(FolderCase):
         alone, piped = (json.loads('{' + line + '}')['statusLine']['command']
                         for line in done.stdout.splitlines() if line.startswith('  "'))
         for path, text in ((self.root / 'workflow-auditor', f'exec "{sys.executable}" -m workflow_auditor "$@"'),
-                           (self.home / '.claude/statusline.sh', 'printf mine:; wc -c')):
+                           (self.home / '.claude/statusline.sh', "printf mine:; wc -c | tr -d ' '")):
             path.write_text('#!/bin/sh\n' + text + '\n')
             path.chmod(0o755)
         with mock.patch.dict(os.environ, {'PATH': f"{self.root}:{os.environ['PATH']}"}):

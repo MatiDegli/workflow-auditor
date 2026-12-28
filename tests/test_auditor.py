@@ -1340,7 +1340,8 @@ class PublicCheckTests(unittest.TestCase):
     def test_public_check_exit_codes_say_whether_it_could_check(self):
         r=self.repo('exit');(r/'list.txt').write_text('hiddenproject\n');good=self.terms
         def listing(name,content,encoding='utf-8'):path=self.root/name;path.write_bytes(content.encode(encoding));return path
-        (self.root/'link-in.txt').symlink_to(r/'list.txt');(r/'link-out.txt').symlink_to(good)
+        (self.root/'link-in.txt').symlink_to(r/'list.txt');(self.root/'way').symlink_to(self.root);(r/'link-out.txt').symlink_to(good)
+        (self.root/'lists').mkdir();(self.root/'lists/list.txt').write_text('hiddenproject\n');(r/'linked').symlink_to(self.root/'lists');(r/'loop').symlink_to('loop')
         bare=self.root/'bare.git';self.git(r,'clone','-q','--bare',str(r),str(bare))
         empty=self.root/'empty';empty.mkdir();self.git(empty,'init','-q')
         plain=self.root/'plain';plain.mkdir()
@@ -1353,6 +1354,10 @@ class PublicCheckTests(unittest.TestCase):
                ('the same, written with ..',R+['--terms',r/'..'/r.name/'list.txt'],{},2,'inside the repository'),
                ('a link outside to a list inside',R+['--terms',self.root/'link-in.txt'],{},2,'inside the repository'),
                ('a link inside to a list outside',R+['--terms',r/'link-out.txt'],{},2,'inside the repository'),
+               ('the same, written through a linked folder',R+['--terms',self.root/'way'/r.name/'link-out.txt'],{},2,'inside the repository'),
+               ('a list in a folder linked from inside',R+['--terms',self.root/'way'/r.name/'linked/list.txt'],{},2,'inside the repository'),
+               ('that list, by its own path',R+['--terms',self.root/'lists/list.txt'],{},0,''),
+               ('a link to itself',R+['--terms',r/'loop'],{},2,'inside the repository'),
                ('a list in .git',R+['--terms',r/'.git'/'description'],{},2,'inside the repository'),
                ('a missing list',R+['--terms',self.root/'none.txt'],{},2,'cannot read the term list'),
                ('a directory as list',R+['--terms',self.root],{},2,'cannot read the term list'),

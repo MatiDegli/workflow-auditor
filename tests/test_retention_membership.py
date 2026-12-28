@@ -21,7 +21,7 @@ class MembershipTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name)
+        self.root = Path(self.tmp.name).resolve()  # The tool stores resolved paths, and macOS links its temporary folder.
         self.logs = self.root/'logs.jsonl'; self.logs.mkdir()
         self.path = self.logs/'a.jsonl'
         self.path.write_text(json.dumps(normalized())+'\n')
